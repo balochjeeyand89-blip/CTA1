@@ -9,7 +9,7 @@ body{margin:0;background:#101b24;color:#e6edf2;font:15px system-ui,sans-serif}
 select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-radius:6px;padding:8px;font-size:15px}
 #status{padding:0 8px 6px;color:#9db3c1}#status.bad{color:#ffb454}
 #chart{height:55vh}
-#setup,#result,#pats{padding:8px 12px;line-height:1.6;white-space:pre-line}
+#setup,#result,#pats,#hist{padding:8px 12px;line-height:1.6;white-space:pre-line}
 </style></head><body>
 <div class="bar">
 <select id="sym"><option>BTC-USDT-SWAP</option><option>ETH-USDT-SWAP</option><option>SOL-USDT-SWAP</option><option>APT-USDT-SWAP</option></select>
@@ -17,11 +17,13 @@ select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-r
 <label><input type="checkbox" id="showZ" checked> Zones</label>
 <label><input type="checkbox" id="showT" checked> Trade lines</label>
 <label><input type="checkbox" id="showP" checked> Patterns</label>
+<label><input type="checkbox" id="showI" checked> ICT</label>
 </div>
 <div id="status">Loading…</div>
 <div id="chart"></div>
 <div id="setup"></div>
 <div id="pats"></div>
+<div id="hist"></div>
 <div class="bar"><button id="test">Run long backtest</button></div>
 <div id="result"></div>
 <script>
@@ -117,6 +119,67 @@ function drawMap(d,m){
   line(Math.max(0,m.b-10),m.bos,'#c9a7ff','BOS');
   if(m.level!==null)line(Math.max(0,n-30),m.level,'#ffd166','LQ',2);
   line(m.b,m.target,'#6fb7ff',m.dir>0?'BSL':'SSL');
+}
+let hist=[],histKey='',deep=false;
+const ictOn=()=>el('showI').checked&&isScalp();
+function clearHist(){hist.forEach(x=>chart.removeSeries(x));hist=[];histKey='';el('hist').textContent=''}
+const ghost={lastValueVisible:false,priceLineVisible:false,crosshairMarkerVisible:false,autoscaleInfoProvider:()=>null};
+// green = target side, red = stop side
+function tradeBoxes(d,from,to,entry,target,sl,out){
+  for(const [v,rgb] of [[target,'38,200,130'],[sl,'240,80,80']]){
+    const f=`rgba(${rgb},.25)`;
+    const x=chart.addBaselineSeries({...ghost,baseValue:{type:'price',price:entry},lineWidth:1,
+      topLineColor:`rgb(${rgb})`,bottomLineColor:`rgb(${rgb})`,
+      topFillColor1:f,topFillColor2:f,bottomFillColor1:f,bottomFillColor2:f});
+    x.setData(d.slice(from,to+1).map(c=>({time:c.time,value:v})));
+    out.push(x);
+  }
+}
+function pastTrades(d,ind){
+  const list=[];
+  for(let i=60;i<d.length-1;i++){
+    const x=ict(d,ind,i);
+    if(!x.s)continue;
+    const entry=d[i+1].open,risk=x.s*(entry-x.sl);
+    if(risk<=0||x.s*(x.target-entry)<=0)continue;
+    let j=i+1,exit=null,result='open';
+    for(;j<d.length;j++){
+      const b=d[j];
+      if(x.s>0?b.low<=x.sl:b.high>=x.sl){exit=x.sl;result='loss';break}
+      if(x.s>0?b.high>=x.target:b.low<=x.target){exit=x.target;result='win';break}
+    }
+    if(exit===null){j=d.length-1;exit=d[j].close}
+    list.push({i,j,entry,exit,result,sl:x.sl,target:x.target,r:x.s*(exit-entry)/risk-COST*entry/risk});
+    i=j;
+  }
+  return list;
+}
+function drawHistory(d,ind){
+  if(!ictOn()){clearHist();if(el('showI').checked)el('hist').textContent='ICT sirf 5m aur 15m par chalta hai';return}
+  const key=el('sym').value+el('tf').value+d.length+d[d.length-1].ms;
+  if(key===histKey)return;      // redraw only when a candle closes
+  clearHist();histKey=key;
+  const all=pastTrades(d,ind),done=all.filter(t=>t.result!=='open');
+  for(const t of all.slice(-30)){
+    tradeBoxes(d,t.i,t.j,t.entry,t.target,t.sl,hist);
+    const l=chart.addLineSeries({...ghost,color:'#fff',lineWidth:1,lineStyle:2});
+    l.setData([{time:d[t.i].time,value:t.entry},{time:d[t.j].time,value:t.exit}]);
+    hist.push(l);
+  }
+  const wins=done.filter(t=>t.result==='win').length,net=done.reduce((a,t)=>a+t.r,0);
+  el('hist').textContent=`ICT on this chart (${d.length} candles): ${done.length} closed trades, ${wins} hit TP, ${done.length-wins} hit SL, net ${net.toFixed(2)}R after fees`;
+}
+async function deepen(id){
+  if(deep||!ictOn()||!data.length)return;
+  deep=true;
+  try{
+    while(data.length<1400){
+      const older=await get('limit=300&after='+data[0].ms);
+      if(id!==run||!older.length)break;
+      data=older.concat(data);series.setData(data);draw();
+    }
+  }catch(e){}
+  deep=false;
 }
 function breakout(d,ind,i){
   if(i<60)return{why:'Not enough history'};
@@ -228,7 +291,8 @@ function draw(){
   drawPatterns(d,ind[n].atr);
   const now=signal(d,ind,n);
   let sig=null,why=now.why;
-  if(isScalp())drawMap(d,sig?sig.map:now.map);
+  if(ictOn())drawMap(d,sig?sig.map:now.map);
+  drawHistory(d,ind);
   for(let i=n;i>n-3&&!sig;i--){
     const x=signal(d,ind,i);
     if(!x.s)continue;
@@ -237,6 +301,7 @@ function draw(){
     else if(x.s*(price-x.entry)>0.5*x.atr)why='Price has already moved too far';
     else sig=x;
   }
+  if(sig&&sig.target&&ictOn())tradeBoxes(d,Math.max(0,sig.i-3),n,sig.entry,sig.target,sig.sl,shapes);
   if(!sig){el('setup').textContent=`WAIT\n${why||'No valid setup'}`;return}
   if(el('showT').checked){
     line(sig.entry,'#e6edf2','Entry');line(sig.sl,'#ff5d5d','SL');
@@ -268,6 +333,7 @@ async function load(id){
     series.applyOptions({priceFormat:{type:'price',precision:dec,minMove:10**-dec}});
     series.setData(d);draw();
     status('Updated '+new Date().toLocaleTimeString());
+    deepen(id);
     timer=setTimeout(()=>poll(id),5000);
   }catch(e){if(id===run){status('Could not load: '+e.message+'. Retrying…',true);timer=setTimeout(()=>load(id),5000)}}
 }
@@ -288,7 +354,7 @@ async function poll(id){
   if(id===run)timer=setTimeout(()=>poll(id),5000);
 }
 function start(){
-  run++;clearTimeout(timer);data=[];clearShapes();series.setData([]);
+  run++;clearTimeout(timer);data=[];deep=false;clearShapes();clearHist();series.setData([]);
   el('setup').textContent=el('result').textContent='';
   load(run);
 }
@@ -360,6 +426,7 @@ Fees and slippage included. Funding not included.${res.length<200?'\nToo few tra
 };
 el('sym').onchange=el('tf').onchange=start;
 el('showZ').onchange=el('showT').onchange=el('showP').onchange=()=>data.length&&draw();
+el('showI').onchange=()=>{histKey='';if(data.length){draw();deepen(run)}};
 async function loadCoins(){
   try{
     const j=await (await fetch('https://www.okx.com/api/v5/public/instruments?instType=SWAP')).json();
