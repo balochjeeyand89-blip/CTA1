@@ -9,18 +9,20 @@ body{margin:0;background:#101b24;color:#e6edf2;font:15px system-ui,sans-serif}
 select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-radius:6px;padding:8px;font-size:15px}
 #status{padding:0 8px 6px;color:#9db3c1}#status.bad{color:#ffb454}
 #chart{height:55vh}
-#setup,#result{padding:8px 12px;line-height:1.6;white-space:pre-line}
+#setup,#result,#pats{padding:8px 12px;line-height:1.6;white-space:pre-line}
 </style></head><body>
 <div class="bar">
 <select id="sym"><option>BTC-USDT-SWAP</option><option>ETH-USDT-SWAP</option><option>SOL-USDT-SWAP</option><option>APT-USDT-SWAP</option></select>
 <select id="tf"><option value="5m">5m</option><option value="15m">15m</option><option value="1H" selected>1h</option><option value="4H">4h</option><option value="1Dutc">1D</option></select>
 <label><input type="checkbox" id="showZ" checked> Zones</label>
 <label><input type="checkbox" id="showT" checked> Trade lines</label>
+<label><input type="checkbox" id="showP" checked> Patterns</label>
 </div>
 <div id="status">Loading…</div>
 <div id="chart"></div>
 <div id="setup"></div>
-<div class="bar"><button id="test">Run backtest</button></div>
+<div id="pats"></div>
+<div class="bar"><button id="test">Run long backtest</button></div>
 <div id="result"></div>
 <script>
 const el=id=>document.getElementById(id);
@@ -34,10 +36,10 @@ const off=-new Date().getTimezoneOffset()*60;
 const COST=0.0014;               // assumed round-trip fees + slippage
 let data=[],lines=[],run=0,timer;
 
-async function get(extra){
+async function get(extra,path='candles'){
   const c=new AbortController(),t=setTimeout(()=>c.abort(),25000);
   try{
-    const r=await fetch(`https://www.okx.com/api/v5/market/candles?instId=${el('sym').value}&bar=${el('tf').value}&${extra}`,{signal:c.signal});
+    const r=await fetch(`https://www.okx.com/api/v5/market/${path}?instId=${el('sym').value}&bar=${el('tf').value}&${extra}`,{signal:c.signal});
     const j=await r.json();
     if(j.code!=='0')throw new Error(j.msg);
     return j.data.map(x=>({time:x[0]/1000+off,ms:x[0],open:+x[1],high:+x[2],low:+x[3],close:+x[4],vol:+x[5],done:x[8]==='1'})).reverse();
@@ -82,6 +84,79 @@ function signal(d,ind,i){
   return{why:'No confirmed breakout'};
 }
 
+let shapes=[];
+function clearShapes(){shapes.forEach(x=>chart.removeSeries(x));shapes=[];series.setMarkers([]);el('pats').textContent=''}
+function zigzag(d){
+  const p=[];
+  for(let j=3;j<d.length-3;j++)for(const [key,h] of [['high',1],['low',-1]]){
+    if(!swing(d,j,key))continue;
+    const q={j,h,v:d[j][key]},last=p[p.length-1];
+    if(last&&last.j===j)continue;
+    if(last&&last.h===h){if(h*(q.v-last.v)>0)p[p.length-1]=q}else p.push(q);
+  }
+  return p;
+}
+function patterns(d,atr){
+  const p=zigzag(d),n=d.length-1,close=d[n].close,found=[],pt=q=>({j:q.j,v:q.v});
+  // straight line through two points, carried to the newest candle
+  const at=(a,b,j)=>a.v+(b.v-a.v)*(j-a.j)/(b.j-a.j);
+  const ext=(a,b)=>[pt(a),{j:n,v:at(a,b,n)}];
+  const recent=q=>n-q.j<=30;
+  for(let k=p.length-1;k>=4;k--){          // head and shoulders, both directions
+    const [a,b,c,e,f]=p.slice(k-4,k+1),h=a.h;
+    if(!recent(f)||h*(c.v-a.v)<0.5*atr||h*(c.v-f.v)<0.5*atr||Math.abs(a.v-f.v)>atr)continue;
+    if(d.slice(f.j+1).some(x=>h>0?x.high>c.v:x.low<c.v))continue;
+    const ok=d.slice(f.j+1).some((x,i)=>h*(x.close-at(b,e,f.j+1+i))<0);
+    found.push({name:(h>0?'Head and Shoulders':'Inverse Head and Shoulders')+(ok?' (confirmed)':' (forming)'),lines:[[a,b,c,e,f].map(pt),ext(b,e)],mark:c});
+    break;
+  }
+  for(let k=p.length-1;k>=2;k--){          // double top / bottom
+    const [a,b,c]=p.slice(k-2,k+1),h=a.h;
+    if(!recent(c)||Math.abs(a.v-c.v)>0.5*atr||h*(a.v-b.v)<2*atr||c.j-a.j<8)continue;
+    const edge=h>0?Math.max(a.v,c.v):Math.min(a.v,c.v);
+    if(d.slice(c.j+1).some(x=>h*(x.close-edge)>0.25*atr))continue;
+    const ok=d.slice(c.j+1).some(x=>h*(x.close-b.v)<0);
+    found.push({name:(h>0?'Double Top':'Double Bottom')+(ok?' (confirmed)':' (forming)'),lines:[[a,b,c].map(pt),[pt(b),{j:n,v:b.v}]],mark:c});
+    break;
+  }
+  const hs=p.filter(q=>q.h>0).slice(-2),ls=p.filter(q=>q.h<0).slice(-2);
+  if(hs.length===2&&ls.length===2){        // triangles and wedges
+    const su=(hs[1].v-hs[0].v)/(hs[1].j-hs[0].j)/atr,sl=(ls[1].v-ls[0].v)/(ls[1].j-ls[0].j)/atr;
+    const from=Math.min(hs[0].j,ls[0].j),width=j=>at(...hs,j)-at(...ls,j);
+    const flat=x=>Math.abs(x)<0.05;
+    let name=null;
+    if(width(n)>0&&width(n)<0.8*width(from)){
+      if(flat(su)&&sl>=0.05)name='Ascending Triangle';
+      else if(flat(sl)&&su<=-0.05)name='Descending Triangle';
+      else if(su<=-0.05&&sl>=0.05)name='Symmetrical Triangle';
+      else if(su>=0.05&&sl>su)name='Rising Wedge';
+      else if(sl<=-0.05&&su<sl)name='Falling Wedge';
+    }
+    if(name){
+      name+=close>at(...hs,n)?' (broke up)':close<at(...ls,n)?' (broke down)':' (forming)';
+      found.push({name,lines:[ext(...hs),ext(...ls)],mark:hs[1]});
+    }
+  }
+  return found;
+}
+function drawPatterns(d,atr){
+  clearShapes();
+  if(!el('showP').checked)return;
+  const found=patterns(d,atr),marks=[];
+  for(const f of found){
+    for(const pts of f.lines){
+      const l=chart.addLineSeries({color:'#f0c04a',lineWidth:2,lineStyle:f.name.includes('forming')?2:0,
+        lastValueVisible:false,priceLineVisible:false,crosshairMarkerVisible:false,autoscaleInfoProvider:()=>null});
+      const seen=new Set();
+      l.setData(pts.filter(q=>!seen.has(q.j)&&seen.add(q.j)).map(q=>({time:d[q.j].time,value:q.v})));
+      shapes.push(l);
+    }
+    marks.push({time:d[f.mark.j].time,position:f.mark.h>0?'aboveBar':'belowBar',color:'#f0c04a',shape:'circle',text:f.name.split(' (')[0]});
+  }
+  series.setMarkers(marks.sort((a,b)=>a.time-b.time));
+  el('pats').textContent='Patterns: '+(found.length?found.map(f=>f.name).join(', '):'none right now');
+}
+
 function draw(){
   const d=data.filter(x=>x.done),ind=indicators(d),n=d.length-1;
   lines.forEach(l=>series.removePriceLine(l));lines=[];
@@ -95,6 +170,7 @@ function draw(){
     near(lv.filter(v=>v>price)).forEach(v=>line(v,'#e0685c','Resistance',2));
     near(lv.filter(v=>v<=price)).forEach(v=>line(v,'#4fb08a','Support',2));
   }
+  drawPatterns(d,ind[n].atr);
   let sig=null,why=signal(d,ind,n).why;
   for(let i=n;i>n-3&&!sig;i--){
     const x=signal(d,ind,i);
@@ -152,7 +228,7 @@ async function poll(id){
   if(id===run)timer=setTimeout(()=>poll(id),5000);
 }
 function start(){
-  run++;clearTimeout(timer);data=[];series.setData([]);
+  run++;clearTimeout(timer);data=[];clearShapes();series.setData([]);
   el('setup').textContent=el('result').textContent='';
   load(run);
 }
@@ -162,15 +238,22 @@ el('test').onclick=async()=>{
   if(!data.length)return;
   btn.disabled=true;out.textContent='Downloading history…';
   try{
-    let d=data.slice();
-    for(let p=0;p<4;p++){
-      const older=await get('limit=300&after='+d[0].ms);
+    let d=data.slice(),fails=0;
+    const days={'5m':60,'15m':180,'1H':365,'4H':365,'1Dutc':1095}[el('tf').value];
+    const from=Date.now()-days*864e5;
+    while(+d[0].ms>from){
+      let older;
+      try{older=await get('limit=300&after='+d[0].ms,'history-candles');fails=0}
+      catch(e){if(++fails>5)throw e;await new Promise(r=>setTimeout(r,2000));continue}
+      if(id!==run)return;
       if(!older.length)break;
       d=older.concat(d);
+      out.textContent=`Downloading history… ${Math.min(100,Math.round(100*(Date.now()-d[0].ms)/(days*864e5)))}%`;
+      await new Promise(r=>setTimeout(r,150));
     }
     if(id!==run)return;
     d=d.filter(x=>x.done);
-    const ind=indicators(d),res=[];
+    const ind=indicators(d),res=[],when=[];
     for(let i=60;i<d.length-1;i++){
       const x=signal(d,ind,i);
       if(!x.s)continue;
@@ -187,13 +270,18 @@ el('test').onclick=async()=>{
         }
       }
       if(left>0.001)break;
-      res.push(r-COST*entry/risk);i=j;
+      res.push(r-COST*entry/risk);when.push(+d[i].ms);i=j;
     }
     const win=res.filter(v=>v>0),sum=a=>a.reduce((s,v)=>s+v,0);
     let eq=0,peak=0,dd=0;
     res.forEach(v=>{eq+=v;peak=Math.max(peak,eq);dd=Math.max(dd,peak-eq)});
     const loss=-sum(res.filter(v=>v<=0));
-    out.textContent=res.length?`Candles: ${d.length}
+    const mid=(+d[0].ms+ +d[d.length-1].ms)/2;
+    const half=f=>{const a=res.filter((v,k)=>f(when[k]));return a.length?`${sum(a).toFixed(2)}R from ${a.length} trades`:'no trades'};
+    out.textContent=res.length?`Period: ${new Date(+d[0].ms).toLocaleDateString()} to ${new Date(+d[d.length-1].ms).toLocaleDateString()}
+First half: ${half(t=>t<mid)}
+Second half: ${half(t=>t>=mid)}
+Candles: ${d.length}
 Trades: ${res.length}
 Win rate: ${(100*win.length/res.length).toFixed(0)}%
 Net: ${sum(res).toFixed(2)}R
@@ -205,6 +293,6 @@ Fees and slippage included. Funding not included.${res.length<200?'\nToo few tra
   finally{btn.disabled=false}
 };
 el('sym').onchange=el('tf').onchange=start;
-el('showZ').onchange=el('showT').onchange=()=>data.length&&draw();
+el('showZ').onchange=el('showT').onchange=el('showP').onchange=()=>data.length&&draw();
 start();
 </script></body></html>
