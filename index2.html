@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CTA</title>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+body{margin:0;background:#101b24;color:#e6edf2;font:15px system-ui,sans-serif}
+.bar{display:flex;flex-wrap:wrap;gap:8px;padding:8px;align-items:center}
+select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-radius:6px;padding:8px;font-size:15px}
+#status{padding:0 8px 6px;color:#9db3c1}#status.bad{color:#ffb454}
+#chart{height:55vh}
+#setup,#result{padding:8px 12px;line-height:1.6;white-space:pre-line}
+</style></head><body>
+<div class="bar">
+<select id="sym"><option>BTC-USDT-SWAP</option><option>ETH-USDT-SWAP</option><option>SOL-USDT-SWAP</option><option>APT-USDT-SWAP</option></select>
+<select id="tf"><option value="5m">5m</option><option value="15m">15m</option><option value="1H" selected>1h</option><option value="4H">4h</option><option value="1Dutc">1D</option></select>
+<label><input type="checkbox" id="showZ" checked> Zones</label>
+<label><input type="checkbox" id="showT" checked> Trade lines</label>
+</div>
+<div id="status">Loading…</div>
+<div id="chart"></div>
+<div id="setup"></div>
+<div class="bar"><button id="test">Run backtest</button></div>
+<div id="result"></div>
+<script>
+const el=id=>document.getElementById(id);
+const status=(t,bad)=>{el('status').textContent=t;el('status').className=bad?'bad':''};
+if(!window.LightweightCharts){status('Chart library did not load. Reload the page.',true)}
+const chart=LightweightCharts.createChart(el('chart'),{autoSize:true,
+layout:{background:{color:'#101b24'},textColor:'#9db3c1'},
+grid:{vertLines:{color:'#1b2b38'},horzLines:{color:'#1b2b38'}},timeScale:{timeVisible:true}});
+const series=chart.addCandlestickSeries();
+const off=-new Date().getTimezoneOffset()*60;
+const COST=0.0014;               // assumed round-trip fees + slippage
+let data=[],lines=[],run=0,timer;
+
+async function get(extra){
+  const c=new AbortController(),t=setTimeout(()=>c.abort(),25000);
+  try{
+    const r=await fetch(`https://www.okx.com/api/v5/market/candles?instId=${el('sym').value}&bar=${el('tf').value}&${extra}`,{signal:c.signal});
+    const j=await r.json();
+    if(j.code!=='0')throw new Error(j.msg);
+    return j.data.map(x=>({time:x[0]/1000+off,ms:x[0],open:+x[1],high:+x[2],low:+x[3],close:+x[4],vol:+x[5],done:x[8]==='1'})).reverse();
+  }finally{clearTimeout(t)}
+}
+
+function indicators(d){
+  let ema=d[0].close,atr=d[0].high-d[0].low;
+  return d.map((b,i)=>{
+    const p=i?d[i-1].close:b.close;
+    ema+=(b.close-ema)*2/51;
+    atr+=(Math.max(b.high-b.low,Math.abs(b.high-p),Math.abs(b.low-p))-atr)/14;
+    return{ema,atr};
+  });
+}
+// A swing at j is only known 3 candles later, so it never repaints
+function swing(d,j,key){
+  const s=key==='high'?1:-1;
+  for(let k=1;k<=3;k++) if(s*(d[j][key]-d[j-k][key])<=0||s*(d[j][key]-d[j+k][key])<0) return false;
+  return true;
+}
+function lastSwing(d,i,key){for(let j=i-3;j>=3;j--) if(swing(d,j,key))return d[j][key];return null}
+
+function signal(d,ind,i){
+  if(i<60)return{why:'Not enough history'};
+  const b=d[i],{ema,atr}=ind[i];
+  const vols=d.slice(i-20,i).map(x=>x.vol).sort((a,c)=>a-c);
+  for(const s of [1,-1]){
+    const level=lastSwing(d,i-1,s>0?'high':'low');
+    if(level===null)continue;
+    const edge=level+s*0.25*atr;
+    if(!(s*(b.close-edge)>0&&s*(d[i-1].close-edge)<=0))continue;
+    if(s*(b.close-ema)<=0)return{why:'Breakout is against the EMA 50 trend'};
+    if(b.vol<=1.5*vols[10])return{why:'Breakout volume is too low'};
+    const last=d.slice(i-4,i+1);
+    const sl=s>0?Math.min(...last.map(x=>x.low))-0.25*atr:Math.max(...last.map(x=>x.high))+0.25*atr;
+    const risk=Math.abs(b.close-sl);
+    if(risk<0.8*atr||risk>3*atr)return{why:'Stop distance is outside 0.8–3 ATR'};
+    if(COST*b.close/risk>0.3)return{why:'Fees are too large for this stop size'};
+    return{s,i,level,entry:b.close,sl,risk,atr,tp:[1,2,3].map(r=>b.close+s*r*risk)};
+  }
+  return{why:'No confirmed breakout'};
+}
+
+function draw(){
+  const d=data.filter(x=>x.done),ind=indicators(d),n=d.length-1;
+  lines.forEach(l=>series.removePriceLine(l));lines=[];
+  const line=(price,color,title,style=0)=>lines.push(series.createPriceLine({price,color,title,lineStyle:style,lineWidth:1}));
+  const price=data[data.length-1].close,f=v=>+v.toPrecision(6);
+  if(el('showZ').checked){
+    const lv=[];
+    for(let j=n-3;j>=3&&lv.length<8;j--)for(const k of ['high','low'])
+      if(swing(d,j,k)&&!lv.some(v=>Math.abs(v-d[j][k])<ind[n].atr/2))lv.push(d[j][k]);
+    const near=(a)=>a.sort((x,y)=>Math.abs(x-price)-Math.abs(y-price)).slice(0,2);
+    near(lv.filter(v=>v>price)).forEach(v=>line(v,'#e0685c','Resistance',2));
+    near(lv.filter(v=>v<=price)).forEach(v=>line(v,'#4fb08a','Support',2));
+  }
+  let sig=null,why=signal(d,ind,n).why;
+  for(let i=n;i>n-3&&!sig;i--){
+    const x=signal(d,ind,i);
+    if(!x.s)continue;
+    const after=data.filter(c=>c.ms>d[i].ms);
+    if(after.some(c=>x.s>0?c.low<=x.sl:c.high>=x.sl))why='Last setup hit its stop';
+    else if(x.s*(price-x.entry)>0.5*x.atr)why='Price has already moved too far';
+    else sig=x;
+  }
+  if(!sig){el('setup').textContent=`WAIT\n${why||'No valid setup'}`;return}
+  if(el('showT').checked){
+    line(sig.entry,'#e6edf2','Entry');line(sig.sl,'#ff5d5d','SL');
+    sig.tp.forEach((v,k)=>line(v,'#5dd39e','TP'+(k+1)));
+  }
+  const bar=d[n].ms-d[n-1].ms,t=+d[sig.i].ms+bar;
+  el('setup').textContent=`${sig.s>0?'LONG':'SHORT'} (breakout)
+Entry ${f(sig.entry)}
+Stop ${f(sig.sl)}
+TP1 ${f(sig.tp[0])} (1R)
+TP2 ${f(sig.tp[1])} (2R)
+TP3 ${f(sig.tp[2])} (3R)
+Why: closed beyond ${f(sig.level)} with volume, in EMA 50 direction
+Invalid if stop is hit
+Signal ${new Date(t).toLocaleString()}
+Expires ${new Date(t+2*bar).toLocaleString()}`;
+}
+
+async function load(id){
+  try{
+    status('Loading candles… (slow internet may take a while)');
+    const d=await get('limit=300');
+    if(id!==run)return;
+    data=d;
+    const dec=Math.max(...d.slice(-50).map(b=>(String(b.close).split('.')[1]||'').length));
+    series.applyOptions({priceFormat:{type:'price',precision:dec,minMove:10**-dec}});
+    series.setData(d);draw();
+    status('Updated '+new Date().toLocaleTimeString());
+    timer=setTimeout(()=>poll(id),5000);
+  }catch(e){if(id===run){status('Could not load: '+e.message+'. Retrying…',true);timer=setTimeout(()=>load(id),5000)}}
+}
+async function poll(id){
+  try{
+    const d=await get('limit=3');
+    if(id!==run)return;
+    const last=data[data.length-1].time;
+    if(d[0].time>last)return load(id);      // gap: reload everything
+    for(const b of d.filter(b=>b.time>=last)){
+      const k=data.findIndex(x=>x.time===b.time);
+      if(k<0)data.push(b);else data[k]=b;
+    }
+    for(const b of d){const k=data.findIndex(x=>x.time===b.time);if(k>=0)data[k]=b}
+    d.filter(b=>b.time>=last).forEach(b=>series.update(b));
+    draw();status('Updated '+new Date().toLocaleTimeString());
+  }catch(e){if(id===run)status('Slow or offline. Retrying…',true)}
+  if(id===run)timer=setTimeout(()=>poll(id),5000);
+}
+function start(){
+  run++;clearTimeout(timer);data=[];series.setData([]);
+  el('setup').textContent=el('result').textContent='';
+  load(run);
+}
+
+el('test').onclick=async()=>{
+  const id=run,out=el('result'),btn=el('test');
+  if(!data.length)return;
+  btn.disabled=true;out.textContent='Downloading history…';
+  try{
+    let d=data.slice();
+    for(let p=0;p<4;p++){
+      const older=await get('limit=300&after='+d[0].ms);
+      if(!older.length)break;
+      d=older.concat(d);
+    }
+    if(id!==run)return;
+    d=d.filter(x=>x.done);
+    const ind=indicators(d),res=[];
+    for(let i=60;i<d.length-1;i++){
+      const x=signal(d,ind,i);
+      if(!x.s)continue;
+      const entry=d[i+1].open,risk=x.s*(entry-x.sl);
+      if(risk<=0)continue;
+      let left=1,r=0,hit=0,j=i+1;
+      for(;j<d.length&&left>0.001;j++){
+        const b=d[j];
+        if(x.s>0?b.low<=x.sl:b.high>=x.sl){r-=left;left=0;break}   // stop first
+        while(hit<3){
+          const tp=entry+x.s*(hit+1)*risk;
+          if(x.s>0?b.high<=tp:b.low>=tp)break;
+          const part=[0.5,0.3,0.2][hit];r+=part*(hit+1);left-=part;hit++;
+        }
+      }
+      if(left>0.001)break;
+      res.push(r-COST*entry/risk);i=j;
+    }
+    const win=res.filter(v=>v>0),sum=a=>a.reduce((s,v)=>s+v,0);
+    let eq=0,peak=0,dd=0;
+    res.forEach(v=>{eq+=v;peak=Math.max(peak,eq);dd=Math.max(dd,peak-eq)});
+    const loss=-sum(res.filter(v=>v<=0));
+    out.textContent=res.length?`Candles: ${d.length}
+Trades: ${res.length}
+Win rate: ${(100*win.length/res.length).toFixed(0)}%
+Net: ${sum(res).toFixed(2)}R
+Average per trade: ${(sum(res)/res.length).toFixed(2)}R
+Profit factor: ${loss?(sum(win)/loss).toFixed(2):'no losses'}
+Max drawdown: ${dd.toFixed(2)}R
+Fees and slippage included. Funding not included.${res.length<200?'\nToo few trades to judge this strategy.':''}`:'No trades in this history.';
+  }catch(e){out.textContent='Backtest failed: '+e.message+'. Try again.'}
+  finally{btn.disabled=false}
+};
+el('sym').onchange=el('tf').onchange=start;
+el('showZ').onchange=el('showT').onchange=()=>data.length&&draw();
+start();
+</script></body></html>
