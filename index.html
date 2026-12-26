@@ -19,6 +19,8 @@ select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-r
 <label><input type="checkbox" id="showP" checked> Patterns</label>
 <label><input type="checkbox" id="showI" checked> ICT</label>
 </div>
+<div class="bar"><button id="report" style="background:#1f7a55;font-weight:600">Report copy karein</button><span id="copied"></span></div>
+<textarea id="box" hidden readonly style="width:95%;height:120px;margin:8px"></textarea>
 <div id="status">Loading…</div>
 <div id="chart"></div>
 <div id="setup"></div>
@@ -437,6 +439,15 @@ async function loadCoins(){
     sel.value=ids.includes(now)?now:ids[0];
   }catch(e){setTimeout(loadCoins,5000)}
 }
+el('report').onclick=async()=>{
+  const text=['CTA REPORT',new Date().toLocaleString(),el('sym').value+' '+el('tf').value,el('status').textContent,
+    'SIGNAL:',el('setup').textContent,el('pats').textContent,el('hist').textContent,
+    'BACKTEST:',el('result').textContent||'not run',
+    'LAST 60 CANDLES (time,open,high,low,close,volume):',
+    ...data.slice(-60).map(b=>[new Date(+b.ms).toISOString().slice(5,16),b.open,b.high,b.low,b.close,Math.round(b.vol)].join(','))].join('\n');
+  try{await navigator.clipboard.writeText(text);el('copied').textContent='Copy ho gayi. Chat mein paste karein.'}
+  catch(e){el('box').hidden=false;el('box').value=text;el('box').select();el('copied').textContent='Neeche se sara text copy karein.'}
+};
 start();
 loadCoins();
 </script></body></html>
