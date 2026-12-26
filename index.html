@@ -294,5 +294,16 @@ Fees and slippage included. Funding not included.${res.length<200?'\nToo few tra
 };
 el('sym').onchange=el('tf').onchange=start;
 el('showZ').onchange=el('showT').onchange=el('showP').onchange=()=>data.length&&draw();
+async function loadCoins(){
+  try{
+    const j=await (await fetch('https://www.okx.com/api/v5/public/instruments?instType=SWAP')).json();
+    const ids=j.data.filter(x=>x.instId.endsWith('-USDT-SWAP')&&x.state==='live').map(x=>x.instId).sort();
+    if(!ids.length)throw new Error('empty list');
+    const sel=el('sym'),now=sel.value;
+    sel.innerHTML=ids.map(i=>`<option>${i}</option>`).join('');
+    sel.value=ids.includes(now)?now:ids[0];
+  }catch(e){setTimeout(loadCoins,5000)}
+}
 start();
+loadCoins();
 </script></body></html>
