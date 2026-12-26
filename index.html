@@ -26,7 +26,7 @@ select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-r
 <div id="setup"></div>
 <div id="pats"></div>
 <div id="hist"></div>
-<div class="bar"><button id="test">Run long backtest</button></div>
+<div class="bar"><button id="test">Run long backtest</button><button id="diag">Masla dhoondo</button></div>
 <div id="result"></div>
 <script>
 const el=id=>document.getElementById(id);
@@ -38,7 +38,7 @@ grid:{vertLines:{color:'#1b2b38'},horzLines:{color:'#1b2b38'}},timeScale:{timeVi
 const series=chart.addCandlestickSeries();
 const off=-new Date().getTimezoneOffset()*60;
 const COST=0.0014;               // assumed round-trip fees + slippage
-let data=[],lines=[],run=0,timer;
+let lastD=null,data=[],lines=[],run=0,timer;
 
 async function get(extra,path='candles'){
   const c=new AbortController(),t=setTimeout(()=>c.abort(),25000);
@@ -356,7 +356,7 @@ async function poll(id){
   if(id===run)timer=setTimeout(()=>poll(id),5000);
 }
 function start(){
-  run++;clearTimeout(timer);data=[];deep=false;clearShapes();clearHist();series.setData([]);
+  run++;clearTimeout(timer);data=[];lastD=null;deep=false;clearShapes();clearHist();series.setData([]);
   el('setup').textContent=el('result').textContent='';
   load(run);
 }
@@ -381,6 +381,7 @@ el('test').onclick=async()=>{
     }
     if(id!==run)return;
     d=d.filter(x=>x.done);
+    lastD=d;
     const ind=indicators(d),res=[],when=[];
     for(let i=60;i<d.length-1;i++){
       const x=signal(d,ind,i);
@@ -447,6 +448,63 @@ el('report').onclick=async()=>{
     ...data.slice(-60).map(b=>[new Date(+b.ms).toISOString().slice(5,16),b.open,b.high,b.low,b.close,Math.round(b.vol)].join(','))].join('\n');
   try{await navigator.clipboard.writeText(text);el('copied').textContent='Copy ho gayi. Chat mein paste karein.'}
   catch(e){el('box').hidden=false;el('box').value=text;el('box').select();el('copied').textContent='Neeche se sara text copy karein.'}
+};
+function diagnose(d){
+  const ind=indicators(d);
+  // long EMA on the same candles stands in for the higher timeframe trend
+  const per={'5m':2400,'15m':800,'1H':200,'4H':300,'1Dutc':200}[el('tf').value];
+  let e=d[0].close;const trend=d.map(b=>e+=(b.close-e)*2/(per+1));
+  const sim=(i,s,entry,sl,target)=>{
+    const risk=s*(entry-sl);
+    for(let j=i+1;j<d.length;j++){
+      const b=d[j];
+      if(s>0?b.low<=sl:b.high>=sl)return{j,win:false,gross:-1,net:-1-COST*entry/risk};
+      if(s>0?b.high>=target:b.low<=target){const g=s*(target-entry)/risk;return{j,win:true,gross:g,net:g-COST*entry/risk}}
+    }
+    return null;
+  };
+  const T=[];
+  for(let i=60;i<d.length-1;i++){
+    const x=signal(d,ind,i);
+    if(!x.s)continue;
+    const s=x.s,entry=d[i+1].open,risk=s*(entry-x.sl);
+    const target=x.target||entry+s*2*risk;
+    if(risk<=0||s*(target-entry)<=0)continue;
+    const t=sim(i,s,entry,x.sl,target);
+    if(!t)continue;
+    t.i=i;t.s=s;t.rr=s*(target-entry)/risk;
+    t.withTrend=i>=per?s*(d[i].close-trend[i])>0:null;
+    if(!t.win){
+      t.wasUp=false;
+      for(let j=i+1;j<t.j;j++)if(s*((s>0?d[j].high:d[j].low)-entry)>=risk){t.wasUp=true;break}
+      t.later=d.slice(t.j,t.j+50).some(b=>s>0?b.high>=target:b.low<=target);
+    }
+    const w=sim(i,s,entry,x.sl-s*ind[i].atr,target);
+    t.wide=w?w.net:null;
+    T.push(t);i=t.j;
+  }
+  if(!T.length)return 'DIAGNOSIS: koi trade nahi mila';
+  const sum=a=>a.reduce((p,v)=>p+v,0),mid=d.length/2;
+  const row=(f,key='net')=>{
+    const a=T.filter(t=>f(t)&&t[key]!==null),h=k=>sum(a.filter(t=>(t.i<mid)===k).map(t=>t[key])).toFixed(1);
+    return `${sum(a.map(t=>t[key])).toFixed(1)}R (${a.length} trades; hisse ${h(true)} / ${h(false)})`;
+  };
+  const all=()=>true,lost=T.filter(t=>!t.win),pct=(a,b)=>b?Math.round(100*a/b)+'%':'-';
+  return `DIAGNOSIS ${el('sym').value} ${el('tf').value}
+Fees ke baghair: ${row(all,'gross')}
+Fees ke saath: ${row(all)}
+Win rate: ${pct(T.length-lost.length,T.length)} (andhi entry se taqreeban ${Math.round(100*sum(T.map(t=>1/(1+t.rr)))/T.length)}%)
+LONG: ${row(t=>t.s>0)}
+SHORT: ${row(t=>t.s<0)}
+Bari trend ke saath: ${row(t=>t.withTrend===true)}
+Bari trend ke khilaf: ${row(t=>t.withTrend===false)}
+Haare trades jo pehle 1R faide mein gaye: ${pct(lost.filter(t=>t.wasUp).length,lost.length)}
+SL ke baad 50 candles mein target tak pahunche: ${pct(lost.filter(t=>t.later).length,lost.length)}
+SL 1 ATR dur rakhne par: ${row(all,'wide')}`;
+}
+el('diag').onclick=()=>{
+  if(!lastD){el('result').textContent='Pehle "Run long backtest" chalayein.';return}
+  el('result').textContent=el('result').textContent.split('\nDIAGNOSIS')[0]+'\n'+diagnose(lastD);
 };
 start();
 loadCoins();
