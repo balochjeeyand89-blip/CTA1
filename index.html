@@ -63,7 +63,62 @@ function swing(d,j,key){
 }
 function lastSwing(d,i,key){for(let j=i-3;j>=3;j--) if(swing(d,j,key))return d[j][key];return null}
 
-function signal(d,ind,i){
+const isScalp=()=>['5m','15m'].includes(el('tf').value);
+function signal(d,ind,i){return isScalp()?ict(d,ind,i):breakout(d,ind,i)}
+// s=1 long, s=-1 short. Break of structure, then point of interest, then liquidity sweep
+function ict(d,ind,i){
+  if(i<60)return{why:'Not enough history'};
+  const atr=ind[i].atr,c=d[i];
+  for(let b=i-3;b>=i-40;b--){
+    for(const s of [1,-1]){
+      const key=s>0?'high':'low',opp=s>0?'low':'high';
+      const bos=lastSwing(d,b-1,key);
+      if(bos===null||!(s*(d[b].close-bos)>0&&s*(d[b-1].close-bos)<=0))continue;
+      let o=b-1;
+      for(let j=b-20;j<b;j++)if(s*(d[o][opp]-d[j][opp])>0)o=j;
+      const far=d[o][opp],near=d[o][s>0?'high':'low'];
+      if(d.slice(b,i+1).some(x=>s*(x.close-far)<0))return{why:'Point of interest broke, waiting for new structure'};
+      const target=s>0?Math.max(...d.slice(b,i-2).map(x=>x.high),d[b].high):Math.min(...d.slice(b,i-2).map(x=>x.low),d[b].low);
+      const level=lastSwing(d,i-2,opp);
+      const map={dir:s,b,o,bos,far,near,level,target};
+      const wait=why=>({why,map});
+      if(level===null)return wait('No liquidity level yet');
+      const three=d.slice(i-2,i+1);
+      const ext=s>0?Math.min(...three.map(x=>x.low)):Math.max(...three.map(x=>x.high));
+      if(!(s*(level-ext)>0))return wait('Structure broke. Waiting for liquidity sweep');
+      if(!(s*(near-ext)>=0))return wait('Sweep has not reached the point of interest');
+      if(!(s*(c.close-level)>0&&s*(c.close-c.open)>0))return wait('Sweep seen. Waiting for reversal candle');
+      const sl=ext-s*0.1*atr,risk=s*(c.close-sl),rr=s*(target-c.close)/risk;
+      if(risk<0.5*atr||risk>3*atr)return wait('Stop distance is not suitable');
+      if(COST*c.close/risk>0.3)return wait('Fees are too large for this stop size');
+      if(rr<1.5)return wait('Target is too close (below 1.5R)');
+      return{s,i,level,entry:c.close,sl,risk,atr,target,rr,tp:[target],map};
+    }
+  }
+  return{why:'Waiting for a break of structure'};
+}
+function drawMap(d,m){
+  if(!m)return;
+  const n=d.length-1;
+  const add=l=>{shapes.push(l);return l};
+  const opts={lastValueVisible:false,priceLineVisible:false,crosshairMarkerVisible:false,autoscaleInfoProvider:()=>null};
+  const line=(from,v,color,title,style=0)=>{
+    add(chart.addLineSeries({...opts,color,lineWidth:1,lineStyle:style,title})).setData([{time:d[from].time,value:v},{time:d[n].time,value:v}]);
+  };
+  const box=(from,a,b,rgb)=>{
+    const f=`rgba(${rgb},.18)`;
+    add(chart.addBaselineSeries({...opts,baseValue:{type:'price',price:b},lineWidth:1,
+      topLineColor:`rgba(${rgb},.6)`,bottomLineColor:`rgba(${rgb},.6)`,
+      topFillColor1:f,topFillColor2:f,bottomFillColor1:f,bottomFillColor2:f}))
+      .setData(d.slice(from).map(x=>({time:x.time,value:a})));
+  };
+  box(m.o,m.near,m.far,'90,200,120');
+  line(m.o,m.near,'#5ac878','POI');
+  line(Math.max(0,m.b-10),m.bos,'#c9a7ff','BOS');
+  if(m.level!==null)line(Math.max(0,n-30),m.level,'#ffd166','LQ',2);
+  line(m.b,m.target,'#6fb7ff',m.dir>0?'BSL':'SSL');
+}
+function breakout(d,ind,i){
   if(i<60)return{why:'Not enough history'};
   const b=d[i],{ema,atr}=ind[i];
   const vols=d.slice(i-20,i).map(x=>x.vol).sort((a,c)=>a-c);
@@ -171,7 +226,9 @@ function draw(){
     near(lv.filter(v=>v<=price)).forEach(v=>line(v,'#4fb08a','Support',2));
   }
   drawPatterns(d,ind[n].atr);
-  let sig=null,why=signal(d,ind,n).why;
+  const now=signal(d,ind,n);
+  let sig=null,why=now.why;
+  if(isScalp())drawMap(d,sig?sig.map:now.map);
   for(let i=n;i>n-3&&!sig;i--){
     const x=signal(d,ind,i);
     if(!x.s)continue;
@@ -183,16 +240,19 @@ function draw(){
   if(!sig){el('setup').textContent=`WAIT\n${why||'No valid setup'}`;return}
   if(el('showT').checked){
     line(sig.entry,'#e6edf2','Entry');line(sig.sl,'#ff5d5d','SL');
-    sig.tp.forEach((v,k)=>line(v,'#5dd39e','TP'+(k+1)));
+    sig.tp.forEach((v,k)=>line(v,'#5dd39e',sig.target?'TP':'TP'+(k+1)));
   }
   const bar=d[n].ms-d[n-1].ms,t=+d[sig.i].ms+bar;
-  el('setup').textContent=`${sig.s>0?'LONG':'SHORT'} (breakout)
-Entry ${f(sig.entry)}
-Stop ${f(sig.sl)}
-TP1 ${f(sig.tp[0])} (1R)
+  const plan=sig.target?`TP ${f(sig.target)} (${sig.rr.toFixed(1)}R)
+Why: break of structure, sweep of ${f(sig.level)} into point of interest`
+  :`TP1 ${f(sig.tp[0])} (1R)
 TP2 ${f(sig.tp[1])} (2R)
 TP3 ${f(sig.tp[2])} (3R)
-Why: closed beyond ${f(sig.level)} with volume, in EMA 50 direction
+Why: closed beyond ${f(sig.level)} with volume, in EMA 50 direction`;
+  el('setup').textContent=`${sig.s>0?'LONG':'SHORT'} (${sig.target?'scalp':'breakout'})
+Entry ${f(sig.entry)}
+Stop ${f(sig.sl)}
+${plan}
 Invalid if stop is hit
 Signal ${new Date(t).toLocaleString()}
 Expires ${new Date(t+2*bar).toLocaleString()}`;
@@ -260,9 +320,14 @@ el('test').onclick=async()=>{
       const entry=d[i+1].open,risk=x.s*(entry-x.sl);
       if(risk<=0)continue;
       let left=1,r=0,hit=0,j=i+1;
+      if(x.target&&x.s*(x.target-entry)<=0)continue;
       for(;j<d.length&&left>0.001;j++){
         const b=d[j];
         if(x.s>0?b.low<=x.sl:b.high>=x.sl){r-=left;left=0;break}   // stop first
+        if(x.target){
+          if(x.s>0?b.high>=x.target:b.low<=x.target){r=x.s*(x.target-entry)/risk;left=0;break}
+          continue;
+        }
         while(hit<3){
           const tp=entry+x.s*(hit+1)*risk;
           if(x.s>0?b.high<=tp:b.low>=tp)break;
@@ -278,7 +343,8 @@ el('test').onclick=async()=>{
     const loss=-sum(res.filter(v=>v<=0));
     const mid=(+d[0].ms+ +d[d.length-1].ms)/2;
     const half=f=>{const a=res.filter((v,k)=>f(when[k]));return a.length?`${sum(a).toFixed(2)}R from ${a.length} trades`:'no trades'};
-    out.textContent=res.length?`Period: ${new Date(+d[0].ms).toLocaleDateString()} to ${new Date(+d[d.length-1].ms).toLocaleDateString()}
+    out.textContent=res.length?`Strategy: ${isScalp()?'Scalp (BOS + sweep)':'Breakout'}
+Period: ${new Date(+d[0].ms).toLocaleDateString()} to ${new Date(+d[d.length-1].ms).toLocaleDateString()}
 First half: ${half(t=>t<mid)}
 Second half: ${half(t=>t>=mid)}
 Candles: ${d.length}
