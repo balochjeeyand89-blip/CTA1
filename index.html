@@ -17,11 +17,11 @@ select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-r
 body.simple .adv{display:none}
 </style></head><body>
 <div class="bar"><select id="sym"><option>BTC-USDT-SWAP</option><option>ETH-USDT-SWAP</option><option>SOL-USDT-SWAP</option></select>
-<select id="tf"><option value="15m">15m</option><option value="1H">1h</option><option value="4H">4h</option><option value="1Dutc" selected>1D</option></select>
+<select id="tf"><option value="1H">1h</option><option value="4H">4h</option><option value="1Dutc" selected>1D</option></select>
 <label><input type="checkbox" id="showZ" checked> Zones</label><label><input type="checkbox" id="showP"> Patterns</label></div>
 <div id="status">Loading…</div><div id="chart"></div>
 <div id="setup"></div><div id="pats"></div>
-<div class="card"><b>Daily trend test</b><br><button id="tt" style="background:#1f7a55;font-weight:600">Run trend test</button><div id="ttOut" style="white-space:pre-line">Not tested yet. Practice only.</div></div>
+<div class="card"><b>Strategy test (daily swing, 4h swing, 4h reversal)</b><br><button id="tt" style="background:#1f7a55;font-weight:600">Run all tests</button><div id="ttOut" style="white-space:pre-line">Not tested yet. Practice only.</div></div>
 <div class="card"><b>Position size calculator</b><br>
 <label>Risk $<br><input id="cRisk" inputmode="decimal" value="5"></label><label>Entry<br><input id="cEntry" inputmode="decimal"></label>
 <label>Stop<br><input id="cStop" inputmode="decimal"></label><label>Target<br><input id="cTp" inputmode="decimal"></label><br>
@@ -183,6 +183,22 @@ function indicators(d){
     return{ema,atr};
   });
 }
+// Reversal: lower highs, then a higher low and a close above the last swing high. Exit below a rising swing low.
+function reversalRun(d){
+  const hi=[],lo=[],pos=[];let on=false,stop=0;
+  d.forEach((c,i)=>{
+    const j=i-3;
+    if(j>=3){if(swing(d,j,'high'))hi.push(d[j].high);if(swing(d,j,'low'))lo.push(d[j].low)}
+    const [h1,h2]=hi.slice(-2),[l1,l2]=lo.slice(-2);
+    if(!on){if(h2<h1&&l2>l1&&c.close>h2){on=true;stop=l2}}
+    else if(c.close<stop)on=false;else if(l2>stop&&l2<c.close)stop=l2;
+    pos.push(on?1:0);
+  });
+  return{pos,exit:on?stop:null};
+}
+let passed={};
+try{passed=JSON.parse(localStorage.getItem('ctaTests'))||{}}catch(e){}
+const mark=k=>k in passed?(passed[k]?'[passed test]':'[FAILED test, do not trade]'):'[not tested]';
 function draw(){
   const d=data.filter(x=>x.done);
   lines.forEach(l=>series.removePriceLine(l));lines=[];
@@ -197,21 +213,21 @@ function draw(){
   drawPatterns(d,atr);
   if(!info){el('setup').textContent='Checking the daily trend…';return}
   const share=info.pos,frames='Timeframes: '+describe(trendsAt(info.h,Date.now()));
-  if(share>0&&info.exit){
-    line(info.exit,'#ff5d5d','Exit');
-    el('setup').textContent=`DAILY TREND: UP (${Math.round(share*3)} of 3 windows)
-Entry ${f(price)}
-Stop ${f(info.exit)}
-Rule: stay while the daily candle closes above the stop. No fixed target.
-${frames}`;
-  }else el('setup').textContent=`DAILY TREND: NO TRADE (stay in cash)
-${frames}`;
+  const block=(name,key,t)=>t.pos>0&&t.exit?`${name}: BUY / HOLD ${mark(key)}\n  exit if a candle closes below ${f(t.exit)}`:`${name}: NO TRADE ${mark(key)}`;
+  if(share>0&&info.exit)line(info.exit,'#ff5d5d','Daily exit');
+  const first=[['daily',info],['swing4',info.s4],['rev4',info.r4]].find(([k,t])=>passed[k]&&t.pos>0&&t.exit);
+  el('setup').textContent=`${block('Daily swing','daily',info)}
+${block('4h swing','swing4',info.s4)}
+${block('4h trend reversal','rev4',info.r4)}
+${first?`Entry ${f(price)}\nStop ${f(first[1].exit)}\n`:''}${frames}`;
 }
 async function loadInfo(id){
   try{
     const sym=el('sym').value,d=await candles(sym,'1Dutc',Date.now()-500*864e5),h=await higher(sym,Date.now()),t=trendRun(d);
     if(id!==run)return;
-    info={pos:t.pos[t.pos.length-1],exit:t.exit,h};if(data.length)draw();
+    const d4=await candles(sym,'4H',Date.now()-250*864e5),last=r=>({pos:r.pos[r.pos.length-1],exit:r.exit});
+    if(id!==run)return;
+    info={pos:t.pos[t.pos.length-1],exit:t.exit,h,s4:last(trendRun(d4)),r4:last(reversalRun(d4))};if(data.length)draw();
   }catch(e){if(id===run)setTimeout(()=>loadInfo(id),8000)}
 }
 async function load(id){
@@ -235,30 +251,35 @@ async function poll(id){
 }
 function start(){run++;clearTimeout(timer);data=[];info=null;clearShapes();series.setData([]);el('setup').textContent='';load(run);loadInfo(run)}
 el('tt').onclick=async()=>{
-  const out=el('ttOut'),btn=el('tt'),coins=['BTC','ETH','SOL','XRP','BNB'],days={};
+  const out=el('ttOut'),btn=el('tt'),coins=['BTC','ETH','SOL','XRP','BNB'];
+  const tests=[['DAILY SWING','daily','1Dutc',trendRun,Date.UTC(2019,0,1)],['4H SWING','swing4','4H',trendRun,Date.UTC(2021,0,1)],['4H REVERSAL','rev4','4H',reversalRun,Date.UTC(2021,0,1)]];
+  const cache={};let text='';
   btn.disabled=true;
   try{
-    for(const c of coins){
-      out.textContent=`Downloading ${c}…`;
-      const d=await candles(c+'-USDT-SWAP','1Dutc',Date.UTC(2019,0,1)),{pos}=trendRun(d);
-      for(let i=121;i<d.length;i++){
-        const move=d[i].close/d[i-1].close-1;
-        (days[d[i].ms]||=[]).push([pos[i-1]*move-COST/2*Math.abs(pos[i-1]-pos[i-2]),move]);
+    for(const [title,key,bar,rule,from] of tests){
+      const days={};
+      for(const c of coins){
+        out.textContent=text+`${title}: downloading ${c}… keep the app open.`;
+        const d=cache[c+bar]||=await candles(c+'-USDT-SWAP',bar,from),{pos}=rule(d);
+        for(let i=121;i<d.length;i++){
+          const move=d[i].close/d[i-1].close-1;
+          (days[d[i].ms]||=[]).push([pos[i-1]*move-COST/2*Math.abs(pos[i-1]-pos[i-2]),move]);
+        }
       }
+      const keys=Object.keys(days).sort((a,b)=>a-b),half=Math.floor(keys.length/2);
+      const stat=(ks,k)=>{let e=1,peak=1,dd=0;for(const t of ks){e*=1+days[t].reduce((a,v)=>a+v[k],0)/days[t].length;peak=Math.max(peak,e);dd=Math.max(dd,1-e/peak)}return{ret:e-1,dd}};
+      let pass=true;text+=title+'\n';
+      for(const [name,ks] of [['Older half',keys.slice(0,half)],['Newer half',keys.slice(half)]]){
+        const t=stat(ks,0),h=stat(ks,1),p=v=>Math.round(100*v)+'%';
+        if(!(t.ret>0&&t.dd<h.dd))pass=false;
+        text+=`${name} (from ${new Date(+ks[0]).toLocaleDateString()})\n  Rule: ${p(t.ret)} return, worst fall ${p(t.dd)}\n  Holding: ${p(h.ret)} return, worst fall ${p(h.dd)}\n`;
+      }
+      passed[key]=pass;text+=pass?'PASSED\n\n':'FAILED: do not trade it.\n\n';
+      try{localStorage.setItem('ctaTests',JSON.stringify(passed))}catch(e){}
     }
-    const keys=Object.keys(days).sort((a,b)=>a-b),half=Math.floor(keys.length/2);
-    const stat=(ks,k)=>{let e=1,peak=1,dd=0;for(const t of ks){e*=1+days[t].reduce((a,v)=>a+v[k],0)/days[t].length;peak=Math.max(peak,e);dd=Math.max(dd,1-e/peak)}return{ret:e-1,dd}};
-    let text='',pass=true;
-    for(const [name,ks] of [['Older half',keys.slice(0,half)],['Newer half',keys.slice(half)]]){
-      const t=stat(ks,0),h=stat(ks,1),p=v=>Math.round(100*v)+'%';
-      if(!(t.ret>0&&t.dd<h.dd))pass=false;
-      text+=`${name} (${new Date(+ks[0]).toLocaleDateString()} to ${new Date(+ks[ks.length-1]).toLocaleDateString()})
-  Trend rule: ${p(t.ret)} return, worst fall ${p(t.dd)}
-  Just holding: ${p(h.ret)} return, worst fall ${p(h.dd)}
-`;
-    }
-    out.textContent=text+(pass?'PASSED: profit in both halves with smaller falls than holding. Next: your 1-month practice.':'FAILED: do not trade it.')+'\nFees included. 5 large coins chosen today, so results look better than real life. No leverage.';
-  }catch(e){out.textContent='Could not finish: '+e.message+'. Tap again.'}
+    out.textContent=text+'Fees included, funding not. 5 large coins chosen today, so results look better than real life. No leverage.';
+    if(data.length)draw();
+  }catch(e){out.textContent=text+'Could not finish: '+e.message+'. Tap again.'}
   btn.disabled=false;
 };
 const num=id=>parseFloat(el(id).value.replace(',','.'));
