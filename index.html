@@ -200,6 +200,31 @@ async function deepen(id){
   }catch(e){}
   deep=false;
 }
+// Looks at 1h, 4h and 1D together. Only candles already closed at that moment are used.
+const HTF=[['1h','1H',36e5],['4h','4H',144e5],['1D','1Dutc',864e5]];
+let htf={};
+function trendSeries(d,len){
+  let e=d.length?d[0].close:0;const ema=d.map(c=>e+=(c.close-e)*2/21);
+  return d.map((c,i)=>({end:+c.ms+len,t:i<25?0:c.close>ema[i]&&ema[i]>ema[i-5]?1:c.close<ema[i]&&ema[i]<ema[i-5]?-1:0}));
+}
+async function higher(sym,from){
+  const out=[];
+  for(const [name,bar,len] of HTF)out.push({name,list:trendSeries(await candles(sym,bar,from-60*len),len)});
+  return out;
+}
+function trendsAt(h,time){
+  return h.map(x=>{let lo=0,hi=x.list.length;while(lo<hi){const m=(lo+hi)>>1;x.list[m].end<=time?lo=m+1:hi=m}
+    return{name:x.name,t:lo?x.list[lo-1].t:0}});
+}
+const agrees=(h,time,side)=>trendsAt(h,time).filter(x=>x.t===side).length>=2;
+const describe=list=>list.map(x=>`${x.name} ${x.t>0?'UP':x.t<0?'DOWN':'FLAT'}`).join(', ');
+function needHigher(){
+  const sym=el('sym').value,have=htf[sym];
+  if(have&&(have.busy||Date.now()-have.at<3e5))return;
+  htf[sym]={busy:true,h:have&&have.h,at:0};
+  higher(sym,Date.now()).then(h=>{htf[sym]={h,at:Date.now()};if(data.length)draw()})
+    .catch(()=>{htf[sym]={h:null,at:Date.now()-27e4}});
+}
 function breakout(d,ind,i){
   if(i<60)return{why:'Not enough history'};
   const b=d[i],{ema,atr}=ind[i];
@@ -320,8 +345,16 @@ function draw(){
     else if(x.s*(price-x.entry)>0.5*x.atr)why='Price has already moved too far';
     else sig=x;
   }
+  needHigher();
+  const h=htf[el('sym').value]?.h;
+  let trendLine=h?'Timeframes: '+describe(trendsAt(h,Date.now())):'Checking 1h, 4h and 1D…';
+  if(sig){
+    const side=sig.s>0?'LONG':'SHORT';
+    if(!h){why=trendLine;sig=null}
+    else if(!agrees(h,+d[sig.i].ms+(d[n].ms-d[n-1].ms),sig.s)){why=`${side} setup found, but 1h, 4h and 1D do not support it`;sig=null}
+  }
   if(sig&&sig.target&&ictOn())tradeBoxes(d,Math.max(0,sig.i-3),n,sig.entry,sig.target,sig.sl,shapes);
-  if(!sig){el('setup').textContent=`WAIT\n${why||'No valid setup'}`;return}
+  if(!sig){el('setup').textContent=`WAIT\n${why||'No valid setup'}\n${trendLine}`;return}
   if(el('showT').checked){
     line(sig.entry,'#e6edf2','Entry');line(sig.sl,'#ff5d5d','SL');
     sig.tp.forEach((v,k)=>line(v,'#5dd39e',sig.target?'TP':'TP'+(k+1)));
@@ -337,6 +370,7 @@ Why: closed beyond ${f(sig.level)} with volume, in EMA 50 direction${opinion(d,i
 Entry ${f(sig.entry)}
 Stop ${f(sig.sl)}
 ${plan}
+${trendLine}
 Invalid if stop is hit
 Signal ${new Date(t).toLocaleString()}
 Expires ${new Date(t+2*bar).toLocaleString()}`;
@@ -618,18 +652,23 @@ const summary=a=>{
 el('auto').onclick=async()=>{
   const out=el('autoOut'),btn=el('auto');
   btn.disabled=true;
-  const month=Date.now()-30*864e5,totals={past:[],fresh:[]};
+  const month=Date.now()-180*864e5,totals={past:[],fresh:[],pastF:[],freshF:[]};
   let text='';
   try{
     for(const [bar,strategy,name,warm] of [['15m',ict,'15m scalp',4*864e5],['1H',breakout,'1h breakout',15*864e5]])
       for(const coin of ['BTC','ETH','SOL']){
         out.textContent=text+`Testing ${coin} ${name}…`;
+        const h=await higher(coin+'-USDT-SWAP',Math.min(month,TEST_START)),len=bar==='15m'?9e5:36e5;
+        const filtered=(d,ind,i)=>{const x=strategy(d,ind,i);return x.s&&!agrees(h,+d[i].ms+len,x.s)?{}:x};
+        out.textContent=text+`Testing ${coin} ${name}…`;
         const d=await candles(coin+'-USDT-SWAP',bar,Math.min(month,TEST_START)-warm);
         const past=autoTrades(d,strategy,month),fresh=autoTrades(d,strategy,TEST_START);
         totals.past.push(...past);totals.fresh.push(...fresh);
-        text+=`${coin} ${name}\n  Last 30 days: ${summary(past)}\n  New test: ${summary(fresh)}\n`;
+        const pastF=autoTrades(d,filtered,month),freshF=autoTrades(d,filtered,TEST_START);
+        totals.pastF.push(...pastF);totals.freshF.push(...freshF);
+        text+=`${coin} ${name}\n  Without timeframe filter: ${summary(past)}\n  With 1h+4h+1D filter: ${summary(pastF)}\n`;
       }
-    out.textContent=text+`\nTOTAL last 30 days: ${summary(totals.past)}\nTOTAL new test (since 27 Dec 2026): ${summary(totals.fresh)}`;
+    out.textContent=text+`\nTOTAL last 180 days\n  Without filter: ${summary(totals.past)}\n  With filter: ${summary(totals.pastF)}\nTOTAL new test (since 27 Dec 2026)\n  Without filter: ${summary(totals.fresh)}\n  With filter: ${summary(totals.freshF)}`;
   }catch(e){out.textContent=text+'Could not finish: '+e.message+'. Tap again.'}
   btn.disabled=false;
 };
