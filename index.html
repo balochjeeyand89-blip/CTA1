@@ -31,6 +31,9 @@ select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-r
 <div id="pats"></div>
 <div id="hist"></div>
 <div class="bar"><button id="test">Run long backtest</button><button id="diag">Diagnose</button></div>
+<div class="card"><b>Auto test (no typing needed)</b><br>
+<button id="auto" style="background:#1f7a55;font-weight:600">Run auto test</button>
+<div id="autoOut" style="white-space:pre-line"></div></div>
 <div class="card"><b>Position size calculator</b><br>
 <label>Risk $<br><input id="cRisk" inputmode="decimal" value="5"></label>
 <label>Entry<br><input id="cEntry" inputmode="decimal"></label>
@@ -456,7 +459,7 @@ async function loadCoins(){
 el('report').onclick=async()=>{
   const text=['CTA REPORT',new Date().toLocaleString(),el('sym').value+' '+el('tf').value,el('status').textContent,
     'SIGNAL:',el('setup').textContent,el('pats').textContent,el('hist').textContent,
-    el('dx').textContent,'JOURNAL:',el('jSum').textContent,'BACKTEST:',el('result').textContent||'not run',
+    el('dx').textContent,'AUTO TEST:',el('autoOut').textContent,'JOURNAL:',el('jSum').textContent,'BACKTEST:',el('result').textContent||'not run',
     'LAST 10 CANDLES (time,open,high,low,close,volume):',
     ...data.slice(-10).map(b=>[new Date(+b.ms).toISOString().slice(5,16),b.open,b.high,b.low,b.close,Math.round(b.vol)].join(','))].join('\n');
   try{await navigator.clipboard.writeText(text);el('copied').textContent='Copied. Paste it in the chat.'}
@@ -572,6 +575,63 @@ el('jAdd').onclick=()=>{
   saveJournal();el('cOut').textContent='Saved.';
 };
 calc();showJournal();
+const TEST_START=Date.UTC(2026,11,27);   // fixed, so results cannot be cherry-picked
+async function candles(sym,bar,from){
+  let d=[],fails=0;
+  while(!d.length||+d[0].ms>from){
+    try{
+      const url=`https://www.okx.com/api/v5/market/${d.length?'history-candles':'candles'}?instId=${sym}&bar=${bar}&limit=300${d.length?'&after='+d[0].ms:''}`;
+      const j=await (await fetch(url)).json();
+      if(j.code!=='0')throw new Error(j.msg);
+      if(!j.data.length)break;
+      d=j.data.map(x=>({ms:x[0],open:+x[1],high:+x[2],low:+x[3],close:+x[4],vol:+x[5],done:x[8]==='1'})).reverse().concat(d);
+      fails=0;await new Promise(r=>setTimeout(r,150));
+    }catch(e){if(++fails>5)throw e;await new Promise(r=>setTimeout(r,2000))}
+  }
+  return d.filter(x=>x.done);
+}
+function autoTrades(d,strategy,from){
+  const ind=indicators(d),list=[];
+  for(let i=60;i<d.length-1;i++){
+    if(+d[i].ms<from)continue;
+    const x=strategy(d,ind,i);
+    if(!x.s)continue;
+    const entry=d[i+1].open,risk=x.s*(entry-x.sl),target=x.target||entry+x.s*2*risk;
+    if(risk<=0||x.s*(target-entry)<=0)continue;
+    let r=null,j=i+1;
+    for(;j<d.length;j++){
+      const b=d[j];
+      if(x.s>0?b.low<=x.sl:b.high>=x.sl){r=-1-COST*entry/risk;break}
+      if(x.s>0?b.high>=target:b.low<=target){r=x.s*(target-entry)/risk-COST*entry/risk;break}
+    }
+    list.push(r);
+    if(r===null)break;
+    i=j;
+  }
+  return list;
+}
+const summary=a=>{
+  const done=a.filter(r=>r!==null),net=done.reduce((p,r)=>p+r,0),wins=done.filter(r=>r>0).length;
+  return `${done.length} trades, ${wins} wins, ${done.length-wins} losses`+(done.length?`. With $5 risk per trade: ${net<0?'-':'+'}$${Math.abs(net*5).toFixed(0)}`:'')+(a.length>done.length?', 1 still open':'');
+};
+el('auto').onclick=async()=>{
+  const out=el('autoOut'),btn=el('auto');
+  btn.disabled=true;
+  const month=Date.now()-30*864e5,totals={past:[],fresh:[]};
+  let text='';
+  try{
+    for(const [bar,strategy,name,warm] of [['15m',ict,'15m scalp',4*864e5],['1H',breakout,'1h breakout',15*864e5]])
+      for(const coin of ['BTC','ETH','SOL']){
+        out.textContent=text+`Testing ${coin} ${name}…`;
+        const d=await candles(coin+'-USDT-SWAP',bar,Math.min(month,TEST_START)-warm);
+        const past=autoTrades(d,strategy,month),fresh=autoTrades(d,strategy,TEST_START);
+        totals.past.push(...past);totals.fresh.push(...fresh);
+        text+=`${coin} ${name}\n  Last 30 days: ${summary(past)}\n  New test: ${summary(fresh)}\n`;
+      }
+    out.textContent=text+`\nTOTAL last 30 days: ${summary(totals.past)}\nTOTAL new test (since 27 Dec 2026): ${summary(totals.fresh)}`;
+  }catch(e){out.textContent=text+'Could not finish: '+e.message+'. Tap again.'}
+  btn.disabled=false;
+};
 start();
 loadCoins();
 </script></body></html>
