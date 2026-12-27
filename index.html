@@ -14,25 +14,28 @@ select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-r
 .card input{width:28%;min-width:90px;background:#1b2b38;color:inherit;border:1px solid #35505f;border-radius:6px;padding:8px;font-size:15px}
 .card label{display:inline-block;margin:0 6px 6px 0}.card button{margin:4px 4px 0 0}
 .card .row{border-top:1px solid #1b2b38;padding:6px 0}
-</style></head><body>
+body.simple .adv{display:none}
+</style></head><body class="simple">
 <div class="bar">
 <select id="sym"><option>BTC-USDT-SWAP</option><option>ETH-USDT-SWAP</option><option>SOL-USDT-SWAP</option><option>APT-USDT-SWAP</option></select>
 <select id="tf"><option value="5m">5m</option><option value="15m">15m</option><option value="1H" selected>1h</option><option value="4H">4h</option><option value="1Dutc">1D</option></select>
 <label><input type="checkbox" id="showZ" checked> Zones</label>
 <label><input type="checkbox" id="showT" checked> Trade lines</label>
-<label><input type="checkbox" id="showP" checked> Patterns</label>
-<label><input type="checkbox" id="showI" checked> ICT</label>
+<label class="adv"><input type="checkbox" id="showP" checked> Patterns</label>
+<label class="adv"><input type="checkbox" id="showI" checked> ICT</label>
+<label><input type="checkbox" id="simple" checked> Simple view</label>
 </div>
 <div class="bar"><button id="report" style="background:#1f7a55;font-weight:600">Copy report</button><span id="copied"></span></div>
 <textarea id="box" hidden readonly style="width:95%;height:120px;margin:8px"></textarea>
 <div id="status">Loading…</div>
 <div id="chart"></div>
 <div id="setup"></div>
-<div id="pats"></div>
-<div id="hist"></div>
-<div class="bar"><button id="test">Run long backtest</button><button id="diag">Diagnose</button></div>
-<div class="card"><b>Self-learning (automatic, 1h breakout)</b><div id="learnOut" style="white-space:pre-line">Starting soon…</div></div>
-<div class="card"><b>Auto test (no typing needed)</b><br>
+<div id="pats" class="adv"></div>
+<div id="hist" class="adv"></div>
+<div class="bar adv"><button id="test">Run long backtest</button><button id="diag">Diagnose</button></div>
+<div class="card adv"><b>Self-learning (automatic, 1h breakout)</b><div id="learnOut" style="white-space:pre-line">Starting soon…</div></div>
+<div class="card"><b>Zone bounce test (1h)</b><br><button id="zt" style="background:#1f7a55;font-weight:600">Run zone test</button><div id="ztOut" style="white-space:pre-line">Not tested yet. Treat every signal as practice.</div></div>
+<div class="card adv"><b>Auto test (no typing needed)</b><br>
 <button id="auto" style="background:#1f7a55;font-weight:600">Run auto test</button>
 <div id="autoOut" style="white-space:pre-line"></div></div>
 <div class="card"><b>Position size calculator</b><br>
@@ -43,8 +46,8 @@ select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-r
 <button id="cUse">Use signal</button><button id="jAdd">Save to journal</button>
 <div id="cOut"></div></div>
 <div class="card"><b>Practice journal</b><div id="jSum"></div><div id="jList"></div></div>
-<div id="dx" style="padding:8px 12px;line-height:1.6;white-space:pre-line;color:#ffd166"></div>
-<div id="result"></div>
+<div id="dx" class="adv" style="padding:8px 12px;line-height:1.6;white-space:pre-line;color:#ffd166"></div>
+<div id="result" class="adv"></div>
 <script>
 const el=id=>document.getElementById(id);
 const status=(t,bad)=>{el('status').textContent=t;el('status').className=bad?'bad':''};
@@ -85,7 +88,33 @@ function swing(d,j,key){
 function lastSwing(d,i,key){for(let j=i-3;j>=3;j--) if(swing(d,j,key))return d[j][key];return null}
 
 const isScalp=()=>['5m','15m'].includes(el('tf').value);
-function signal(d,ind,i){return isScalp()?ict(d,ind,i):breakout(d,ind,i)}
+const isSimple=()=>!!el('simple').checked;
+function signal(d,ind,i){return isSimple()?bounce(d,ind,i):isScalp()?ict(d,ind,i):breakout(d,ind,i)}
+// support and resistance: swing points from the last 200 candles, touched at least twice
+function zones(d,i,atr){
+  const p=[];
+  for(let j=Math.max(3,i-200);j<=i-3;j++){if(swing(d,j,'high'))p.push(d[j].high);if(swing(d,j,'low'))p.push(d[j].low)}
+  p.sort((a,b)=>a-b);
+  const out=[];let g=[];
+  const close=()=>{if(g.length>1)out.push(g.reduce((a,v)=>a+v,0)/g.length)};
+  for(const v of p){if(g.length&&v-g[0]>0.5*atr){close();g=[]}g.push(v)}
+  close();return out;
+}
+// price comes back to a zone and is rejected by it
+function bounce(d,ind,i){
+  if(i<60)return{why:'Not enough history'};
+  const c=d[i],atr=ind[i].atr;
+  for(const z of zones(d,i,atr))for(const s of [1,-1]){
+    const tip=s>0?c.low:c.high;
+    if(!(s*(tip-z)<=0.25*atr&&s*(tip-z)>=-atr&&s*(c.close-z)>0&&s*(c.close-c.open)>0&&s*(d[i-1].close-z)>0))continue;
+    const sl=tip-s*0.25*atr,risk=s*(c.close-sl);
+    if(risk<0.5*atr||risk>3*atr)return{why:'Stop distance is not suitable'};
+    if(COST*c.close/risk>0.25)return{why:'Fees are too large for this stop size'};
+    const target=c.close+s*2*risk;
+    return{s,i,level:z,entry:c.close,sl,risk,atr,target,rr:2,tp:[target],zone:true};
+  }
+  return{why:'Price is not rejecting a support or resistance zone'};
+}
 // s=1 long, s=-1 short. Break of structure, then point of interest, then liquidity sweep
 function ict(d,ind,i){
   if(i<60)return{why:'Not enough history'};
@@ -140,7 +169,7 @@ function drawMap(d,m){
   line(m.b,m.target,'#6fb7ff',m.dir>0?'BSL':'SSL');
 }
 let hist=[],histKey='',deep=false;
-const ictOn=()=>el('showI').checked&&isScalp();
+const ictOn=()=>!isSimple()&&el('showI').checked&&isScalp();
 function clearHist(){hist.forEach(x=>chart.removeSeries(x));hist=[];histKey='';el('hist').textContent=''}
 const ghost={lastValueVisible:false,priceLineVisible:false,crosshairMarkerVisible:false,autoscaleInfoProvider:()=>null};
 // green = target side, red = stop side
@@ -303,7 +332,7 @@ function patterns(d,atr){
 }
 function drawPatterns(d,atr){
   clearShapes();
-  if(!el('showP').checked)return;
+  if(isSimple()||!el('showP').checked)return;
   const found=patterns(d,atr),marks=[];
   for(const f of found){
     for(const pts of f.lines){
@@ -326,7 +355,8 @@ function draw(){
   const price=data[data.length-1].close,f=v=>+v.toPrecision(6);
   if(el('showZ').checked){
     const lv=[];
-    for(let j=n-3;j>=3&&lv.length<8;j--)for(const k of ['high','low'])
+    if(isSimple())lv.push(...zones(d,n,ind[n].atr));
+    else for(let j=n-3;j>=3&&lv.length<8;j--)for(const k of ['high','low'])
       if(swing(d,j,k)&&!lv.some(v=>Math.abs(v-d[j][k])<ind[n].atr/2))lv.push(d[j][k]);
     const near=(a)=>a.sort((x,y)=>Math.abs(x-price)-Math.abs(y-price)).slice(0,2);
     near(lv.filter(v=>v>price)).forEach(v=>line(v,'#e0685c','Resistance',2));
@@ -360,13 +390,14 @@ function draw(){
     sig.tp.forEach((v,k)=>line(v,'#5dd39e',sig.target?'TP':'TP'+(k+1)));
   }
   const bar=d[n].ms-d[n-1].ms,t=+d[sig.i].ms+bar;
-  const plan=sig.target?`TP ${f(sig.target)} (${sig.rr.toFixed(1)}R)
+  const plan=sig.zone?`TP ${f(sig.target)} (2R)
+Why: price rejected the zone at ${f(sig.level)}`:sig.target?`TP ${f(sig.target)} (${sig.rr.toFixed(1)}R)
 Why: break of structure, sweep of ${f(sig.level)} into point of interest`
   :`TP1 ${f(sig.tp[0])} (1R)
 TP2 ${f(sig.tp[1])} (2R)
 TP3 ${f(sig.tp[2])} (3R)
 Why: closed beyond ${f(sig.level)} with volume, in EMA 50 direction${opinion(d,ind,sig)}`;
-  el('setup').textContent=`${sig.s>0?'LONG':'SHORT'} (${sig.target?'scalp':'breakout'})
+  el('setup').textContent=`${sig.s>0?'LONG':'SHORT'} (${sig.zone?'zone bounce':sig.target?'scalp':'breakout'})
 Entry ${f(sig.entry)}
 Stop ${f(sig.sl)}
 ${plan}
@@ -494,7 +525,7 @@ async function loadCoins(){
 el('report').onclick=async()=>{
   const text=['CTA REPORT',new Date().toLocaleString(),el('sym').value+' '+el('tf').value,el('status').textContent,
     'SIGNAL:',el('setup').textContent,el('pats').textContent,el('hist').textContent,
-    el('dx').textContent,'LEARNER:',el('learnOut').textContent,'AUTO TEST:',el('autoOut').textContent,'JOURNAL:',el('jSum').textContent,'BACKTEST:',el('result').textContent||'not run',
+    el('dx').textContent,'ZONE TEST:',el('ztOut').textContent,'LEARNER:',el('learnOut').textContent,'AUTO TEST:',el('autoOut').textContent,'JOURNAL:',el('jSum').textContent,'BACKTEST:',el('result').textContent||'not run',
     'LAST 10 CANDLES (time,open,high,low,close,volume):',
     ...data.slice(-10).map(b=>[new Date(+b.ms).toISOString().slice(5,16),b.open,b.high,b.low,b.close,Math.round(b.vol)].join(','))].join('\n');
   try{await navigator.clipboard.writeText(text);el('copied').textContent='Copied. Paste it in the chat.'}
@@ -684,7 +715,7 @@ const longEma=d=>{let e=d[0].close;return d.map(c=>e+=(c.close-e)*2/201)};
 const chance=(m,f)=>1/(1+Math.exp(-f.reduce((p,v,k)=>p+m.w[k+1]*(v-m.mean[k])/m.sd[k],m.w[0])));
 const good=(p,fee)=>p*2-(1-p)-fee>0;     // expected R with a 2R target
 function opinion(d,ind,sig){
-  if(!model||el('tf').value!=='1H')return'';
+  if(!model||isSimple()||el('tf').value!=='1H')return'';
   const p=chance(model,features(d,sig.i,sig,longEma(d))),fee=COST*sig.entry/sig.risk;
   return`\nLearner: ${Math.round(100*p)}% chance of 2R, ${model.useful?(good(p,fee)?'TAKE (practice only)':'SKIP'):'but it has NOT proved itself. Do not trade.'}`;
 }
@@ -746,7 +777,46 @@ async function learn(){
     showModel();if(data.length)draw();
   }catch(e){if(!model)el('learnOut').textContent='Learning stopped ('+e.message+'). It will try again next time you open the app.'}
 }
-setTimeout(learn,8000);
+setTimeout(()=>{if(!isSimple())learn()},8000);
+el('simple').onchange=()=>{
+  document.body.classList.toggle('simple',isSimple());
+  if(!isSimple())learn();
+  clearHist();if(data.length)draw();
+};
+el('zt').onclick=async()=>{
+  const out=el('ztOut'),btn=el('zt'),half=180*864e5,now=Date.now();
+  const periods=[['Older 6 months',now-2*half,now-half],['Last 6 months',now-half,now]];
+  const tot={};
+  btn.disabled=true;
+  try{
+    for(const coin of ['BTC','ETH','SOL','XRP','BNB']){
+      out.textContent=`Testing ${coin}… keep the app open (several minutes).`;
+      const sym=coin+'-USDT-SWAP',d=await candles(sym,'1H',now-2*half-15*864e5),h=await higher(sym,now-2*half);
+      for(const [name,st] of [['Zone bounce',bounce],['Breakout',breakout]])
+        for(const [pn,from,to] of periods)for(const filter of [false,true]){
+          const run1=(dd,ind,i)=>{
+            if(+dd[i].ms>=to)return{};
+            const x=st(dd,ind,i);
+            return x.s&&filter&&!agrees(h,+dd[i].ms+36e5,x.s)?{}:x;
+          };
+          (tot[`${name}|${pn}|${filter}`]||=[]).push(...autoTrades(d,run1,from));
+        }
+    }
+    const line=a=>{
+      const done=a.filter(r=>r!==null),net=done.reduce((p,r)=>p+r,0);
+      return done.length?`${done.length} trades, ${Math.round(100*done.filter(r=>r>0).length/done.length)}% wins, average ${(net/done.length).toFixed(2)}R, $5 risk: ${net<0?'-':'+'}$${Math.abs(net*5).toFixed(0)}`:'no trades';
+    };
+    let text='';
+    for(const name of ['Zone bounce','Breakout']){
+      text+=name.toUpperCase()+'\n';
+      for(const [pn] of periods)text+=`${pn}\n  no filter: ${line(tot[`${name}|${pn}|false`])}\n  with 1h/4h/1D: ${line(tot[`${name}|${pn}|true`])}\n`;
+      const pass=periods.every(([pn])=>tot[`${name}|${pn}|true`].filter(r=>r!==null).reduce((p,r)=>p+r,0)>0);
+      text+=pass?'Filtered: positive in BOTH periods. Practice it next, not real money yet.\n\n':'Filtered: NOT positive in both periods. Do not trade it.\n\n';
+    }
+    out.textContent=text;
+  }catch(e){out.textContent='Could not finish: '+e.message+'. Tap again.'}
+  btn.disabled=false;
+};
 start();
 loadCoins();
 </script></body></html>
