@@ -27,6 +27,7 @@ select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-r
 <div id="pats"></div>
 <div id="hist"></div>
 <div class="bar"><button id="test">Run long backtest</button><button id="diag">Masla dhoondo</button></div>
+<div id="dx" style="padding:8px 12px;line-height:1.6;white-space:pre-line;color:#ffd166"></div>
 <div id="result"></div>
 <script>
 const el=id=>document.getElementById(id);
@@ -357,7 +358,7 @@ async function poll(id){
 }
 function start(){
   run++;clearTimeout(timer);data=[];lastD=null;deep=false;clearShapes();clearHist();series.setData([]);
-  el('setup').textContent=el('result').textContent='';
+  el('setup').textContent=el('result').textContent=el('dx').textContent='';
   load(run);
 }
 
@@ -443,7 +444,7 @@ async function loadCoins(){
 el('report').onclick=async()=>{
   const text=['CTA REPORT',new Date().toLocaleString(),el('sym').value+' '+el('tf').value,el('status').textContent,
     'SIGNAL:',el('setup').textContent,el('pats').textContent,el('hist').textContent,
-    'BACKTEST:',el('result').textContent||'not run',
+    el('dx').textContent,'BACKTEST:',el('result').textContent||'not run',
     'LAST 60 CANDLES (time,open,high,low,close,volume):',
     ...data.slice(-60).map(b=>[new Date(+b.ms).toISOString().slice(5,16),b.open,b.high,b.low,b.close,Math.round(b.vol)].join(','))].join('\n');
   try{await navigator.clipboard.writeText(text);el('copied').textContent='Copy ho gayi. Chat mein paste karein.'}
@@ -503,8 +504,14 @@ SL ke baad 50 candles mein target tak pahunche: ${pct(lost.filter(t=>t.later).le
 SL 1 ATR dur rakhne par: ${row(all,'wide')}`;
 }
 el('diag').onclick=()=>{
-  if(!lastD){el('result').textContent='Pehle "Run long backtest" chalayein.';return}
-  el('result').textContent=el('result').textContent.split('\nDIAGNOSIS')[0]+'\n'+diagnose(lastD);
+  const out=el('dx');
+  out.scrollIntoView({block:'center'});
+  if(!lastD){out.textContent='Pehle "Run long backtest" dabayein aur nateeja aane dein, phir ye button.';return}
+  out.textContent='Hisaab ho raha hai… 1 minute tak lag sakta hai.';
+  setTimeout(()=>{
+    try{out.textContent=diagnose(lastD)}catch(e){out.textContent='Diagnosis error: '+e.message}
+    out.scrollIntoView({block:'start'});
+  },100);
 };
 start();
 loadCoins();
