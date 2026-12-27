@@ -31,6 +31,7 @@ select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-r
 <div id="pats"></div>
 <div id="hist"></div>
 <div class="bar"><button id="test">Run long backtest</button><button id="diag">Diagnose</button></div>
+<div class="card"><b>Self-learning (automatic, 1h breakout)</b><div id="learnOut" style="white-space:pre-line">Starting soon…</div></div>
 <div class="card"><b>Auto test (no typing needed)</b><br>
 <button id="auto" style="background:#1f7a55;font-weight:600">Run auto test</button>
 <div id="autoOut" style="white-space:pre-line"></div></div>
@@ -331,7 +332,7 @@ Why: break of structure, sweep of ${f(sig.level)} into point of interest`
   :`TP1 ${f(sig.tp[0])} (1R)
 TP2 ${f(sig.tp[1])} (2R)
 TP3 ${f(sig.tp[2])} (3R)
-Why: closed beyond ${f(sig.level)} with volume, in EMA 50 direction`;
+Why: closed beyond ${f(sig.level)} with volume, in EMA 50 direction${opinion(d,ind,sig)}`;
   el('setup').textContent=`${sig.s>0?'LONG':'SHORT'} (${sig.target?'scalp':'breakout'})
 Entry ${f(sig.entry)}
 Stop ${f(sig.sl)}
@@ -459,7 +460,7 @@ async function loadCoins(){
 el('report').onclick=async()=>{
   const text=['CTA REPORT',new Date().toLocaleString(),el('sym').value+' '+el('tf').value,el('status').textContent,
     'SIGNAL:',el('setup').textContent,el('pats').textContent,el('hist').textContent,
-    el('dx').textContent,'AUTO TEST:',el('autoOut').textContent,'JOURNAL:',el('jSum').textContent,'BACKTEST:',el('result').textContent||'not run',
+    el('dx').textContent,'LEARNER:',el('learnOut').textContent,'AUTO TEST:',el('autoOut').textContent,'JOURNAL:',el('jSum').textContent,'BACKTEST:',el('result').textContent||'not run',
     'LAST 10 CANDLES (time,open,high,low,close,volume):',
     ...data.slice(-10).map(b=>[new Date(+b.ms).toISOString().slice(5,16),b.open,b.high,b.low,b.close,Math.round(b.vol)].join(','))].join('\n');
   try{await navigator.clipboard.writeText(text);el('copied').textContent='Copied. Paste it in the chat.'}
@@ -632,6 +633,81 @@ el('auto').onclick=async()=>{
   }catch(e){out.textContent=text+'Could not finish: '+e.message+'. Tap again.'}
   btn.disabled=false;
 };
+let model=null;
+try{model=JSON.parse(localStorage.getItem('ctaModel'))}catch(e){}
+// what the learner knows about a signal: chart numbers only
+function features(d,i,x,long){
+  const s=x.s,a=x.atr,vol=d.slice(i-20,i).reduce((p,c)=>p+c.vol,0)/20||1,cap=v=>Math.max(-10,Math.min(10,v));
+  return[cap(s*(d[i].close-long[i])/a),cap(d[i].vol/vol),cap(Math.abs(d[i].close-x.sl)/a),
+    COST*d[i].close/Math.abs(d[i].close-x.sl),cap(s*(d[i].close-x.level)/a),cap(s*(d[i].close-d[i-24].close)/a),s];
+}
+const longEma=d=>{let e=d[0].close;return d.map(c=>e+=(c.close-e)*2/201)};
+const chance=(m,f)=>1/(1+Math.exp(-f.reduce((p,v,k)=>p+m.w[k+1]*(v-m.mean[k])/m.sd[k],m.w[0])));
+const good=(p,fee)=>p*2-(1-p)-fee>0;     // expected R with a 2R target
+function opinion(d,ind,sig){
+  if(!model||el('tf').value!=='1H')return'';
+  const p=chance(model,features(d,sig.i,sig,longEma(d))),fee=COST*sig.entry/sig.risk;
+  return`\nLearner: ${Math.round(100*p)}% chance of 2R, ${model.useful?(good(p,fee)?'TAKE (practice only)':'SKIP'):'but it has NOT proved itself. Do not trade.'}`;
+}
+function train(rows){
+  rows.sort((a,b)=>a.t-b.t);
+  const cut=Math.floor(rows.length*0.7),tr=rows.slice(0,cut),te=rows.slice(cut).filter(r=>r.t>tr[tr.length-1].t);
+  const n=tr[0].f.length,mean=[],sd=[];
+  for(let k=0;k<n;k++){
+    mean[k]=tr.reduce((p,r)=>p+r.f[k],0)/tr.length;
+    sd[k]=Math.sqrt(tr.reduce((p,r)=>p+(r.f[k]-mean[k])**2,0)/tr.length)||1;
+  }
+  const m={w:Array(n+1).fill(0),mean,sd};
+  for(let step=0;step<600;step++){
+    const g=Array(n+1).fill(0);
+    for(const r of tr){
+      const err=chance(m,r.f)-(r.win?1:0);
+      g[0]+=err;r.f.forEach((v,k)=>g[k+1]+=err*(v-mean[k])/sd[k]);
+    }
+    m.w=m.w.map((w,k)=>w-0.1*(g[k]/tr.length+(k?0.02*w:0)));
+  }
+  const taken=te.filter(r=>good(chance(m,r.f),r.fee)),net=a=>a.reduce((p,r)=>p+r.r,0);
+  Object.assign(m,{day:new Date().toDateString(),lessons:tr.length,exam:te.length,all:net(te),taken:taken.length,takenR:net(taken)});
+  m.useful=m.taken>=30&&m.takenR>0;
+  return m;
+}
+function showModel(){
+  const m=model;
+  el('learnOut').textContent=`Learned from ${m.lessons} old trades (${m.day}).
+Exam on ${m.exam} newer trades it had not seen:
+  Taking every signal: ${m.all.toFixed(1)}R
+  Only the ones it picked: ${m.takenR.toFixed(1)}R (${m.taken} trades)
+${m.useful?'It helped in this exam. Still practice only.':'NOT proven yet. Do not trade on it.'}`;
+}
+async function learn(){
+  if(model){showModel();if(model.day===new Date().toDateString())return}
+  const coins=['BTC','ETH','SOL','XRP','DOGE','BNB','ADA','LINK'],rows=[];
+  try{
+    for(let c=0;c<coins.length;c++){
+      if(!model)el('learnOut').textContent=`Learning… coin ${c+1} of ${coins.length}. Keep the app open.`;
+      const d=await candles(coins[c]+'-USDT-SWAP','1H',Date.now()-365*864e5),ind=indicators(d),long=longEma(d);
+      for(let i=200;i<d.length-1;i++){
+        const x=breakout(d,ind,i);
+        if(!x.s)continue;
+        const entry=d[i+1].open,risk=x.s*(entry-x.sl),target=entry+x.s*2*risk;
+        if(risk<=0)continue;
+        for(let j=i+1;j<d.length;j++){
+          const b=d[j],stop=x.s>0?b.low<=x.sl:b.high>=x.sl,hit=x.s>0?b.high>=target:b.low<=target;
+          if(!stop&&!hit)continue;
+          const fee=COST*entry/risk;
+          rows.push({t:+d[i].ms,f:features(d,i,x,long),win:!stop,fee,r:(stop?-1:2)-fee});
+          i=j;break;
+        }
+      }
+      await new Promise(r=>setTimeout(r,0));
+    }
+    if(rows.length<100)throw new Error('not enough trades');
+    model=train(rows);
+    try{localStorage.setItem('ctaModel',JSON.stringify(model))}catch(e){}
+    showModel();if(data.length)draw();
+  }catch(e){if(!model)el('learnOut').textContent='Learning stopped ('+e.message+'). It will try again next time you open the app.'}
+}
+setTimeout(learn,8000);
 start();
 loadCoins();
 </script></body></html>
