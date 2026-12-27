@@ -10,6 +10,10 @@ select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-r
 #status{padding:0 8px 6px;color:#9db3c1}#status.bad{color:#ffb454}
 #chart{height:55vh}
 #setup,#result,#pats,#hist{padding:8px 12px;line-height:1.6;white-space:pre-line}
+.card{margin:8px;padding:10px;border:1px solid #35505f;border-radius:8px;line-height:1.6}
+.card input{width:28%;min-width:90px;background:#1b2b38;color:inherit;border:1px solid #35505f;border-radius:6px;padding:8px;font-size:15px}
+.card label{display:inline-block;margin:0 6px 6px 0}.card button{margin:4px 4px 0 0}
+.card .row{border-top:1px solid #1b2b38;padding:6px 0}
 </style></head><body>
 <div class="bar">
 <select id="sym"><option>BTC-USDT-SWAP</option><option>ETH-USDT-SWAP</option><option>SOL-USDT-SWAP</option><option>APT-USDT-SWAP</option></select>
@@ -19,14 +23,22 @@ select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-r
 <label><input type="checkbox" id="showP" checked> Patterns</label>
 <label><input type="checkbox" id="showI" checked> ICT</label>
 </div>
-<div class="bar"><button id="report" style="background:#1f7a55;font-weight:600">Report copy karein</button><span id="copied"></span></div>
+<div class="bar"><button id="report" style="background:#1f7a55;font-weight:600">Copy report</button><span id="copied"></span></div>
 <textarea id="box" hidden readonly style="width:95%;height:120px;margin:8px"></textarea>
 <div id="status">Loading…</div>
 <div id="chart"></div>
 <div id="setup"></div>
 <div id="pats"></div>
 <div id="hist"></div>
-<div class="bar"><button id="test">Run long backtest</button><button id="diag">Masla dhoondo</button></div>
+<div class="bar"><button id="test">Run long backtest</button><button id="diag">Diagnose</button></div>
+<div class="card"><b>Position size calculator</b><br>
+<label>Risk $<br><input id="cRisk" inputmode="decimal" value="5"></label>
+<label>Entry<br><input id="cEntry" inputmode="decimal"></label>
+<label>Stop<br><input id="cStop" inputmode="decimal"></label>
+<label>Target<br><input id="cTp" inputmode="decimal"></label><br>
+<button id="cUse">Use signal</button><button id="jAdd">Save to journal</button>
+<div id="cOut"></div></div>
+<div class="card"><b>Practice journal</b><div id="jSum"></div><div id="jList"></div></div>
 <div id="dx" style="padding:8px 12px;line-height:1.6;white-space:pre-line;color:#ffd166"></div>
 <div id="result"></div>
 <script>
@@ -158,7 +170,7 @@ function pastTrades(d,ind){
   return list;
 }
 function drawHistory(d,ind){
-  if(!ictOn()){clearHist();if(el('showI').checked)el('hist').textContent='ICT sirf 5m aur 15m par chalta hai';return}
+  if(!ictOn()){clearHist();if(el('showI').checked)el('hist').textContent='ICT works only on 5m and 15m';return}
   const key=el('sym').value+el('tf').value+d.length+d[d.length-1].ms;
   if(key===histKey)return;      // redraw only when a candle closes
   clearHist();histKey=key;
@@ -444,11 +456,11 @@ async function loadCoins(){
 el('report').onclick=async()=>{
   const text=['CTA REPORT',new Date().toLocaleString(),el('sym').value+' '+el('tf').value,el('status').textContent,
     'SIGNAL:',el('setup').textContent,el('pats').textContent,el('hist').textContent,
-    el('dx').textContent,'BACKTEST:',el('result').textContent||'not run',
-    'LAST 60 CANDLES (time,open,high,low,close,volume):',
-    ...data.slice(-60).map(b=>[new Date(+b.ms).toISOString().slice(5,16),b.open,b.high,b.low,b.close,Math.round(b.vol)].join(','))].join('\n');
-  try{await navigator.clipboard.writeText(text);el('copied').textContent='Copy ho gayi. Chat mein paste karein.'}
-  catch(e){el('box').hidden=false;el('box').value=text;el('box').select();el('copied').textContent='Neeche se sara text copy karein.'}
+    el('dx').textContent,'JOURNAL:',el('jSum').textContent,'BACKTEST:',el('result').textContent||'not run',
+    'LAST 10 CANDLES (time,open,high,low,close,volume):',
+    ...data.slice(-10).map(b=>[new Date(+b.ms).toISOString().slice(5,16),b.open,b.high,b.low,b.close,Math.round(b.vol)].join(','))].join('\n');
+  try{await navigator.clipboard.writeText(text);el('copied').textContent='Copied. Paste it in the chat.'}
+  catch(e){el('box').hidden=false;el('box').value=text;el('box').select();el('copied').textContent='Copy all the text below.'}
 };
 function diagnose(d){
   const ind=indicators(d);
@@ -484,35 +496,82 @@ function diagnose(d){
     t.wide=w?w.net:null;
     T.push(t);i=t.j;
   }
-  if(!T.length)return 'DIAGNOSIS: koi trade nahi mila';
+  if(!T.length)return 'DIAGNOSIS: no trades found';
   const sum=a=>a.reduce((p,v)=>p+v,0),mid=d.length/2;
   const row=(f,key='net')=>{
     const a=T.filter(t=>f(t)&&t[key]!==null),h=k=>sum(a.filter(t=>(t.i<mid)===k).map(t=>t[key])).toFixed(1);
-    return `${sum(a.map(t=>t[key])).toFixed(1)}R (${a.length} trades; hisse ${h(true)} / ${h(false)})`;
+    return `${sum(a.map(t=>t[key])).toFixed(1)}R (${a.length} trades; halves ${h(true)} / ${h(false)})`;
   };
   const all=()=>true,lost=T.filter(t=>!t.win),pct=(a,b)=>b?Math.round(100*a/b)+'%':'-';
   return `DIAGNOSIS ${el('sym').value} ${el('tf').value}
-Fees ke baghair: ${row(all,'gross')}
-Fees ke saath: ${row(all)}
-Win rate: ${pct(T.length-lost.length,T.length)} (andhi entry se taqreeban ${Math.round(100*sum(T.map(t=>1/(1+t.rr)))/T.length)}%)
+Without fees: ${row(all,'gross')}
+With fees: ${row(all)}
+Win rate: ${pct(T.length-lost.length,T.length)} (random entry would be about ${Math.round(100*sum(T.map(t=>1/(1+t.rr)))/T.length)}%)
 LONG: ${row(t=>t.s>0)}
 SHORT: ${row(t=>t.s<0)}
-Bari trend ke saath: ${row(t=>t.withTrend===true)}
-Bari trend ke khilaf: ${row(t=>t.withTrend===false)}
-Haare trades jo pehle 1R faide mein gaye: ${pct(lost.filter(t=>t.wasUp).length,lost.length)}
-SL ke baad 50 candles mein target tak pahunche: ${pct(lost.filter(t=>t.later).length,lost.length)}
-SL 1 ATR dur rakhne par: ${row(all,'wide')}`;
+With the bigger trend: ${row(t=>t.withTrend===true)}
+Against the bigger trend: ${row(t=>t.withTrend===false)}
+Losing trades that were first 1R in profit: ${pct(lost.filter(t=>t.wasUp).length,lost.length)}
+Target reached within 50 candles after SL: ${pct(lost.filter(t=>t.later).length,lost.length)}
+With SL 1 ATR further away: ${row(all,'wide')}`;
 }
 el('diag').onclick=()=>{
   const out=el('dx');
   out.scrollIntoView({block:'center'});
-  if(!lastD){out.textContent='Pehle "Run long backtest" dabayein aur nateeja aane dein, phir ye button.';return}
-  out.textContent='Hisaab ho raha hai… 1 minute tak lag sakta hai.';
+  if(!lastD){out.textContent='First tap "Run long backtest", wait for the result, then tap this button.';return}
+  out.textContent='Calculating… this can take up to a minute.';
   setTimeout(()=>{
     try{out.textContent=diagnose(lastD)}catch(e){out.textContent='Diagnosis error: '+e.message}
     out.scrollIntoView({block:'start'});
   },100);
 };
+const num=id=>parseFloat(el(id).value.replace(',','.'));
+let journal=[];
+try{journal=JSON.parse(localStorage.getItem('ctaJournal'))||[]}catch(e){}
+function plan(){
+  const risk=num('cRisk'),entry=num('cEntry'),stop=num('cStop'),tp=num('cTp');
+  if(!(risk>0&&entry>0&&stop>0)||entry===stop)return null;
+  const side=stop<entry?1:-1;
+  return{risk,entry,stop,tp:side*(tp-entry)>0?tp:null,side,qty:risk/(Math.abs(entry-stop)+COST*entry)};
+}
+function calc(){
+  const p=plan();
+  el('cOut').textContent=p?`${p.side>0?'LONG':'SHORT'}: quantity ${+p.qty.toPrecision(5)} coins (position value $${(p.qty*p.entry).toFixed(2)}). Loss at stop is about $${p.risk}, fees included.${p.tp?` Reward/risk ${(Math.abs(p.tp-p.entry)/Math.abs(p.entry-p.stop)).toFixed(2)}`:''}`:'Enter risk, entry and stop.';
+}
+['cRisk','cEntry','cStop','cTp'].forEach(i=>el(i).oninput=calc);
+el('cUse').onclick=()=>{
+  const v=k=>(el('setup').textContent.match(new RegExp('^'+k+' ([0-9.]+)','m'))||[])[1];
+  if(!v('Entry')){el('cOut').textContent='No LONG or SHORT signal right now. Type your own numbers.';return}
+  el('cEntry').value=v('Entry');el('cStop').value=v('Stop');el('cTp').value=v('TP')||v('TP1')||'';calc();
+};
+// result of a saved trade in R, fees included
+const rOf=t=>{const risk=Math.abs(t.entry-t.stop),fee=COST*t.entry/risk;
+  return t.result==='win'?Math.abs(t.tp-t.entry)/risk-fee:-1-fee};
+function saveJournal(){
+  try{localStorage.setItem('ctaJournal',JSON.stringify(journal))}catch(e){el('cOut').textContent='Could not save on this phone.'}
+  showJournal();
+}
+function showJournal(){
+  const done=journal.filter(t=>t.result),net=done.reduce((a,t)=>a+rOf(t),0);
+  el('jSum').textContent=journal.length?`${done.length} closed, ${done.filter(t=>t.result==='win').length} wins, net ${net.toFixed(2)}R. ${journal.length-done.length} open.`:'No trades saved yet.';
+  const list=el('jList');list.textContent='';
+  journal.slice().reverse().forEach(t=>{
+    const row=document.createElement('div');row.className='row';
+    row.textContent=`${t.date} ${t.sym} ${t.tf} ${t.side>0?'LONG':'SHORT'} E ${t.entry} SL ${t.stop} TP ${t.tp??'-'} ${t.result?(t.result==='win'?'WIN ':'LOSS ')+rOf(t).toFixed(2)+'R':'OPEN'}`;
+    const br=document.createElement('br');row.appendChild(br);
+    const add=(label,fn)=>{const b=document.createElement('button');b.textContent=label;b.onclick=()=>{fn();saveJournal()};row.appendChild(b)};
+    if(!t.result){if(t.tp)add('Hit TP',()=>t.result='win');add('Hit SL',()=>t.result='loss')}
+    add('Delete',()=>{if(!t.armed){t.armed=true;el('cOut').textContent='Tap Delete again to remove that trade.'}else journal.splice(journal.indexOf(t),1)});
+    list.appendChild(row);
+  });
+}
+el('jAdd').onclick=()=>{
+  const p=plan();
+  if(!p){el('cOut').textContent='Enter risk, entry and stop first.';return}
+  journal.push({date:new Date().toLocaleDateString(),sym:el('sym').value,tf:el('tf').value,side:p.side,entry:p.entry,stop:p.stop,tp:p.tp});
+  saveJournal();el('cOut').textContent='Saved.';
+};
+calc();showJournal();
 start();
 loadCoins();
 </script></body></html>
