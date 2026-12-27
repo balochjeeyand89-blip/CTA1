@@ -17,58 +17,94 @@ select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-r
 body.simple .adv{display:none}
 </style></head><body>
 <div class="bar"><select id="sym"><option>BTC-USDT-SWAP</option><option>ETH-USDT-SWAP</option><option>SOL-USDT-SWAP</option></select>
-<select id="tf"><option value="1H">1h</option><option value="4H">4h</option><option value="1Dutc" selected>1D</option></select>
-<label><input type="checkbox" id="showZ" checked> Zones</label><label><input type="checkbox" id="showP"> Patterns</label></div>
+<select id="tf"><option value="4H" selected>4h swing</option><option value="1Dutc">Daily swing</option></select></div>
 <div id="status">Loading…</div><div id="chart"></div>
-<div id="setup"></div><div id="pats"></div>
-<div class="card"><b>Strategy test (daily swing, 4h swing, 4h reversal)</b><br><button id="tt" style="background:#1f7a55;font-weight:600">Run all tests</button><div id="ttOut" style="white-space:pre-line">Not tested yet. Practice only.</div></div>
+<div id="setup"></div>
 <div class="card"><b>Position size calculator</b><br>
 <label>Risk $<br><input id="cRisk" inputmode="decimal" value="5"></label><label>Entry<br><input id="cEntry" inputmode="decimal"></label>
 <label>Stop<br><input id="cStop" inputmode="decimal"></label><label>Target<br><input id="cTp" inputmode="decimal"></label><br>
 <button id="cUse">Use signal</button><button id="jAdd">Save to journal</button><div id="cOut"></div></div>
 <div class="card"><b>Practice journal</b><div id="jSum"></div><div id="jList"></div></div>
+<details class="card"><summary>Strategy test</summary><button id="tt">Run tests</button><div id="ttOut" style="white-space:pre-line"></div></details>
 <script>
 const el=id=>document.getElementById(id);
 const status=(t,bad)=>{el('status').textContent=t;el('status').className=bad?'bad':''};
 const chart=LightweightCharts.createChart(el('chart'),{autoSize:true,layout:{background:{color:'#101b24'},textColor:'#9db3c1'},
 grid:{vertLines:{color:'#1b2b38'},horzLines:{color:'#1b2b38'}},timeScale:{timeVisible:true}});
 const series=chart.addCandlestickSeries(),off=-new Date().getTimezoneOffset()*60,COST=0.0014;
-let data=[],lines=[],run=0,timer,info=null;
-async function get(limit){
-  const j=await (await fetch(`https://www.okx.com/api/v5/market/candles?instId=${el('sym').value}&bar=${el('tf').value}&limit=${limit}`)).json();
-  if(j.code!=='0')throw new Error(j.msg);
-  return j.data.map(x=>({time:x[0]/1000+off,ms:x[0],open:+x[1],high:+x[2],low:+x[3],close:+x[4],vol:+x[5],done:x[8]==='1'})).reverse();
+const trail=chart.addLineSeries({color:'#ff5d5d',lineWidth:2,lineType:1,title:'SL',lastValueVisible:true,priceLineVisible:false,crosshairMarkerVisible:false});
+let data=[],run=0,timer,other='';
+async function get(limit,bar=el('tf').value){
+  const c=new AbortController(),t=setTimeout(()=>c.abort(),20000);
+  try{
+    const j=await (await fetch(`https://www.okx.com/api/v5/market/candles?instId=${el('sym').value}&bar=${bar}&limit=${limit}`,{signal:c.signal})).json();
+    if(j.code!=='0')throw new Error(j.msg);
+    return j.data.map(x=>({time:x[0]/1000+off,ms:x[0],open:+x[1],high:+x[2],low:+x[3],close:+x[4],vol:+x[5],done:x[8]==='1'})).reverse();
+  }finally{clearTimeout(t)}
 }
-function swing(d,j,key){
-  const s=key==='high'?1:-1;
-  for(let k=1;k<=3;k++) if(s*(d[j][key]-d[j-k][key])<=0||s*(d[j][key]-d[j+k][key])<0) return false;
-  return true;
+// Buy a new N-candle closing high. Sell when a candle closes below a stop that only moves up.
+const WIN=[20,60,120];
+function trendRun(d){
+  const on=WIN.map(()=>false),stop=WIN.map(()=>0),pos=[],sl=[];
+  d.forEach((c,i)=>{
+    WIN.forEach((n,k)=>{
+      if(i<n)return;
+      let hi=-Infinity,lo=Infinity;for(let j=i-n;j<i;j++){hi=Math.max(hi,d[j].close);lo=Math.min(lo,d[j].close)}
+      const mid=(hi+lo)/2;
+      if(!on[k]){if(c.close>hi){on[k]=true;stop[k]=mid}}
+      else if(c.close<stop[k])on[k]=false;else stop[k]=Math.max(stop[k],mid);
+    });
+    pos.push(on.filter(Boolean).length/WIN.length);
+    const a=stop.filter((v,k)=>on[k]);sl.push(a.length?Math.max(...a):null);
+  });
+  return{pos,sl,exit:sl[sl.length-1]??null};
 }
-function zones(d,i,atr){
-  const p=[];
-  for(let j=Math.max(3,i-200);j<=i-3;j++){if(swing(d,j,'high'))p.push(d[j].high);if(swing(d,j,'low'))p.push(d[j].low)}
-  p.sort((a,b)=>a-b);
-  const out=[];let g=[];
-  const close=()=>{if(g.length>1)out.push(g.reduce((a,v)=>a+v,0)/g.length)};
-  for(const v of p){if(g.length&&v-g[0]>0.5*atr){close();g=[]}g.push(v)}
-  close();return out;
+let passed={};
+try{passed=JSON.parse(localStorage.getItem('ctaTests'))||{}}catch(e){}
+const mark=k=>k in passed?(passed[k]?'[passed test]':'[FAILED test, do not trade]'):'[not tested]';
+function draw(){
+  const d=data.filter(x=>x.done);if(d.length<130)return status('Not enough history for this coin',true);
+  const {pos,sl}=trendRun(d),marks=[],f=v=>+v.toPrecision(6);
+  for(let i=121;i<d.length;i++){
+    const ch=Math.round((pos[i]-pos[i-1])*3);
+    if(ch>0)marks.push({time:d[i].time,position:'belowBar',shape:'arrowUp',color:'#38c882',text:'BUY'});
+    if(ch<0)marks.push({time:d[i].time,position:'aboveBar',shape:'arrowDown',color:'#f05050',text:pos[i]?'SELL part':'SELL all'});
+  }
+  series.setMarkers(marks);
+  trail.setData(d.map((c,i)=>sl[i]===null?{time:c.time}:{time:c.time,value:sl[i]}));
+  const n=d.length-1,parts=Math.round(pos[n]*3),change=Math.round((pos[n]-pos[n-1])*3),key=el('tf').value==='4H'?'swing4':'daily';
+  let t=change>0?'NEW BUY':change<0&&!parts?'SELL all now':change<0?'SELL one part now':parts?'HOLD. Do not buy late, wait for a new BUY arrow':'NO TRADE, wait';
+  if(parts)t+=`\nParts held: ${parts} of 3\nEntry ${f(change>0?data[data.length-1].close:d[n].close)}\nStop ${f(sl[n])}\nSell a part when a candle CLOSES below the stop. No fixed target.`;
+  el('setup').textContent=`${t}\n${mark(key)}\n${other}`;
 }
-const HTF=[['1h','1H',36e5],['4h','4H',144e5],['1D','1Dutc',864e5]];
-function trendSeries(d,len){
-  let e=d.length?d[0].close:0;const ema=d.map(c=>e+=(c.close-e)*2/21);
-  return d.map((c,i)=>({end:+c.ms+len,t:i<25?0:c.close>ema[i]&&ema[i]>ema[i-5]?1:c.close<ema[i]&&ema[i]<ema[i-5]?-1:0}));
+async function loadOther(id){
+  const is4=el('tf').value==='4H';
+  try{
+    const d=(await get(300,is4?'1Dutc':'4H')).filter(x=>x.done);if(id!==run||d.length<130)return;
+    other=`${is4?'Daily':'4h'} chart: ${trendRun(d).exit!==null?'up trend':'no trend'}`;draw();
+  }catch(e){}
 }
-async function higher(sym,from){
-  const out=[];
-  for(const [name,bar,len] of HTF)out.push({name,list:trendSeries(await candles(sym,bar,from-60*len),len)});
-  return out;
+async function load(id){
+  try{
+    const d=await get(300);if(id!==run)return;
+    data=d;
+    const dec=Math.max(...d.slice(-50).map(b=>(String(b.close).split('.')[1]||'').length));
+    for(const s of [series,trail])s.applyOptions({priceFormat:{type:'price',precision:dec,minMove:10**-dec}});
+    series.setData(d);draw();status('Updated '+new Date().toLocaleTimeString());
+    loadOther(id);timer=setTimeout(()=>poll(id),5000);
+  }catch(e){if(id===run){status('Could not load: '+e.message+'. Retrying…',true);timer=setTimeout(()=>load(id),4000)}}
 }
-function trendsAt(h,time){
-  return h.map(x=>{let lo=0,hi=x.list.length;while(lo<hi){const m=(lo+hi)>>1;x.list[m].end<=time?lo=m+1:hi=m}
-    return{name:x.name,t:lo?x.list[lo-1].t:0}});
+async function poll(id){
+  try{
+    const d=await get(3);if(id!==run)return;
+    if(d[0].time>data[data.length-1].time)return load(id);
+    let closed=false;
+    for(const b of d){const k=data.findIndex(x=>x.time===b.time);if(k>=0){if(b.done&&!data[k].done)closed=true;data[k]=b}else if(b.time>data[data.length-1].time){data.push(b);closed=true}}
+    series.update(data[data.length-1]);if(closed)draw();status('Updated '+new Date().toLocaleTimeString());
+  }catch(e){if(id===run)status('Slow or offline. Retrying…',true)}
+  if(id===run)timer=setTimeout(()=>poll(id),5000);
 }
-const agrees=(h,time,side)=>trendsAt(h,time).filter(x=>x.t===side).length>=2;
-const describe=list=>list.map(x=>`${x.name} ${x.t>0?'UP':x.t<0?'DOWN':'FLAT'}`).join(', ');
+function start(){run++;clearTimeout(timer);data=[];other='';series.setData([]);series.setMarkers([]);trail.setData([]);el('setup').textContent='';status('Loading…');load(run)}
 async function candles(sym,bar,from){
   let d=[],fails=0;
   while(!d.length||+d[0].ms>from){
@@ -83,176 +119,9 @@ async function candles(sym,bar,from){
   }
   return d.filter(x=>x.done);
 }
-let shapes=[];
-function clearShapes(){shapes.forEach(x=>chart.removeSeries(x));shapes=[];series.setMarkers([]);el('pats').textContent=''}
-function zigzag(d){
-  const p=[];
-  for(let j=3;j<d.length-3;j++)for(const [key,h] of [['high',1],['low',-1]]){
-    if(!swing(d,j,key))continue;
-    const q={j,h,v:d[j][key]},last=p[p.length-1];
-    if(last&&last.j===j)continue;
-    if(last&&last.h===h){if(h*(q.v-last.v)>0)p[p.length-1]=q}else p.push(q);
-  }
-  return p;
-}
-function patterns(d,atr){
-  const p=zigzag(d),n=d.length-1,close=d[n].close,found=[],pt=q=>({j:q.j,v:q.v});
-  // straight line through two points, carried to the newest candle
-  const at=(a,b,j)=>a.v+(b.v-a.v)*(j-a.j)/(b.j-a.j);
-  const ext=(a,b)=>[pt(a),{j:n,v:at(a,b,n)}];
-  const recent=q=>n-q.j<=30;
-  for(let k=p.length-1;k>=4;k--){          // head and shoulders, both directions
-    const [a,b,c,e,f]=p.slice(k-4,k+1),h=a.h;
-    if(!recent(f)||h*(c.v-a.v)<0.5*atr||h*(c.v-f.v)<0.5*atr||Math.abs(a.v-f.v)>atr)continue;
-    if(d.slice(f.j+1).some(x=>h>0?x.high>c.v:x.low<c.v))continue;
-    const ok=d.slice(f.j+1).some((x,i)=>h*(x.close-at(b,e,f.j+1+i))<0);
-    found.push({name:(h>0?'Head and Shoulders':'Inverse Head and Shoulders')+(ok?' (confirmed)':' (forming)'),lines:[[a,b,c,e,f].map(pt),ext(b,e)],mark:c});
-    break;
-  }
-  for(let k=p.length-1;k>=2;k--){          // double top / bottom
-    const [a,b,c]=p.slice(k-2,k+1),h=a.h;
-    if(!recent(c)||Math.abs(a.v-c.v)>0.5*atr||h*(a.v-b.v)<2*atr||c.j-a.j<8)continue;
-    const edge=h>0?Math.max(a.v,c.v):Math.min(a.v,c.v);
-    if(d.slice(c.j+1).some(x=>h*(x.close-edge)>0.25*atr))continue;
-    const ok=d.slice(c.j+1).some(x=>h*(x.close-b.v)<0);
-    found.push({name:(h>0?'Double Top':'Double Bottom')+(ok?' (confirmed)':' (forming)'),lines:[[a,b,c].map(pt),[pt(b),{j:n,v:b.v}]],mark:c});
-    break;
-  }
-  const hs=p.filter(q=>q.h>0).slice(-2),ls=p.filter(q=>q.h<0).slice(-2);
-  if(hs.length===2&&ls.length===2){        // triangles and wedges
-    const su=(hs[1].v-hs[0].v)/(hs[1].j-hs[0].j)/atr,sl=(ls[1].v-ls[0].v)/(ls[1].j-ls[0].j)/atr;
-    const from=Math.min(hs[0].j,ls[0].j),width=j=>at(...hs,j)-at(...ls,j);
-    const flat=x=>Math.abs(x)<0.05;
-    let name=null;
-    if(width(n)>0&&width(n)<0.8*width(from)){
-      if(flat(su)&&sl>=0.05)name='Ascending Triangle';
-      else if(flat(sl)&&su<=-0.05)name='Descending Triangle';
-      else if(su<=-0.05&&sl>=0.05)name='Symmetrical Triangle';
-      else if(su>=0.05&&sl>su)name='Rising Wedge';
-      else if(sl<=-0.05&&su<sl)name='Falling Wedge';
-    }
-    if(name){
-      name+=close>at(...hs,n)?' (broke up)':close<at(...ls,n)?' (broke down)':' (forming)';
-      found.push({name,lines:[ext(...hs),ext(...ls)],mark:hs[1]});
-    }
-  }
-  return found;
-}
-function drawPatterns(d,atr){
-  clearShapes();
-  if(!el('showP').checked)return;
-  const found=patterns(d,atr),marks=[];
-  for(const f of found){
-    for(const pts of f.lines){
-      const l=chart.addLineSeries({color:'#f0c04a',lineWidth:2,lineStyle:f.name.includes('forming')?2:0,
-        lastValueVisible:false,priceLineVisible:false,crosshairMarkerVisible:false,autoscaleInfoProvider:()=>null});
-      const seen=new Set();
-      l.setData(pts.filter(q=>!seen.has(q.j)&&seen.add(q.j)).map(q=>({time:d[q.j].time,value:q.v})));
-      shapes.push(l);
-    }
-    marks.push({time:d[f.mark.j].time,position:f.mark.h>0?'aboveBar':'belowBar',color:'#f0c04a',shape:'circle',text:f.name.split(' (')[0]});
-  }
-  series.setMarkers(marks.sort((a,b)=>a.time-b.time));
-  el('pats').textContent='Patterns: '+(found.length?found.map(f=>f.name).join(', '):'none right now');
-}
-
-
-// Daily trend following: buy a new N-day closing high, leave below a stop that only moves up
-const WIN=[20,60,120];
-function trendRun(d){
-  const on=WIN.map(()=>false),stop=WIN.map(()=>0),pos=[];
-  d.forEach((c,i)=>{
-    WIN.forEach((n,k)=>{
-      if(i<n)return;
-      let hi=-Infinity,lo=Infinity;for(let j=i-n;j<i;j++){hi=Math.max(hi,d[j].close);lo=Math.min(lo,d[j].close)}
-      const mid=(hi+lo)/2;
-      if(!on[k]){if(c.close>hi){on[k]=true;stop[k]=mid}}
-      else if(c.close<stop[k])on[k]=false;else stop[k]=Math.max(stop[k],mid);
-    });
-    pos.push(on.filter(Boolean).length/WIN.length);
-  });
-  const active=stop.filter((v,k)=>on[k]);
-  return{pos,exit:active.length?Math.max(...active):null};
-}
-function indicators(d){
-  let ema=d[0].close,atr=d[0].high-d[0].low;
-  return d.map((b,i)=>{
-    const p=i?d[i-1].close:b.close;
-    ema+=(b.close-ema)*2/51;
-    atr+=(Math.max(b.high-b.low,Math.abs(b.high-p),Math.abs(b.low-p))-atr)/14;
-    return{ema,atr};
-  });
-}
-// Reversal: lower highs, then a higher low and a close above the last swing high. Exit below a rising swing low.
-function reversalRun(d){
-  const hi=[],lo=[],pos=[];let on=false,stop=0;
-  d.forEach((c,i)=>{
-    const j=i-3;
-    if(j>=3){if(swing(d,j,'high'))hi.push(d[j].high);if(swing(d,j,'low'))lo.push(d[j].low)}
-    const [h1,h2]=hi.slice(-2),[l1,l2]=lo.slice(-2);
-    if(!on){if(h2<h1&&l2>l1&&c.close>h2){on=true;stop=l2}}
-    else if(c.close<stop)on=false;else if(l2>stop&&l2<c.close)stop=l2;
-    pos.push(on?1:0);
-  });
-  return{pos,exit:on?stop:null};
-}
-let passed={};
-try{passed=JSON.parse(localStorage.getItem('ctaTests'))||{}}catch(e){}
-const mark=k=>k in passed?(passed[k]?'[passed test]':'[FAILED test, do not trade]'):'[not tested]';
-function draw(){
-  const d=data.filter(x=>x.done);
-  lines.forEach(l=>series.removePriceLine(l));lines=[];
-  if(d.length<30)return;
-  const line=(price,color,title,style=0)=>lines.push(series.createPriceLine({price,color,title,lineStyle:style,lineWidth:1}));
-  const price=data[data.length-1].close,atr=indicators(d)[d.length-1].atr,f=v=>+v.toPrecision(6);
-  if(el('showZ').checked){
-    const z=zones(d,d.length-1,atr).sort((a,b)=>Math.abs(a-price)-Math.abs(b-price));
-    z.filter(v=>v>price).slice(0,2).forEach(v=>line(v,'#e0685c','Resistance',2));
-    z.filter(v=>v<=price).slice(0,2).forEach(v=>line(v,'#4fb08a','Support',2));
-  }
-  drawPatterns(d,atr);
-  if(!info){el('setup').textContent='Checking the daily trend…';return}
-  const share=info.pos,frames='Timeframes: '+describe(trendsAt(info.h,Date.now()));
-  const block=(name,key,t)=>t.pos>0&&t.exit?`${name}: BUY / HOLD ${mark(key)}\n  exit if a candle closes below ${f(t.exit)}`:`${name}: NO TRADE ${mark(key)}`;
-  if(share>0&&info.exit)line(info.exit,'#ff5d5d','Daily exit');
-  const first=[['daily',info],['swing4',info.s4],['rev4',info.r4]].find(([k,t])=>passed[k]&&t.pos>0&&t.exit);
-  el('setup').textContent=`${block('Daily swing','daily',info)}
-${block('4h swing','swing4',info.s4)}
-${block('4h trend reversal','rev4',info.r4)}
-${first?`Entry ${f(price)}\nStop ${f(first[1].exit)}\n`:''}${frames}`;
-}
-async function loadInfo(id){
-  try{
-    const sym=el('sym').value,d=await candles(sym,'1Dutc',Date.now()-500*864e5),h=await higher(sym,Date.now()),t=trendRun(d);
-    if(id!==run)return;
-    const d4=await candles(sym,'4H',Date.now()-250*864e5),last=r=>({pos:r.pos[r.pos.length-1],exit:r.exit});
-    if(id!==run)return;
-    info={pos:t.pos[t.pos.length-1],exit:t.exit,h,s4:last(trendRun(d4)),r4:last(reversalRun(d4))};if(data.length)draw();
-  }catch(e){if(id===run)setTimeout(()=>loadInfo(id),8000)}
-}
-async function load(id){
-  try{
-    const d=await get(300);if(id!==run)return;
-    data=d;
-    const dec=Math.max(...d.slice(-50).map(b=>(String(b.close).split('.')[1]||'').length));
-    series.applyOptions({priceFormat:{type:'price',precision:dec,minMove:10**-dec}});
-    series.setData(d);draw();status('Updated '+new Date().toLocaleTimeString());
-    timer=setTimeout(()=>poll(id),10000);
-  }catch(e){if(id===run){status('Could not load: '+e.message+'. Retrying…',true);timer=setTimeout(()=>load(id),5000)}}
-}
-async function poll(id){
-  try{
-    const d=await get(3);if(id!==run)return;
-    if(d[0].time>data[data.length-1].time)return load(id);
-    for(const b of d){const k=data.findIndex(x=>x.time===b.time);if(k>=0)data[k]=b;else if(b.time>data[data.length-1].time)data.push(b)}
-    series.update(data[data.length-1]);draw();status('Updated '+new Date().toLocaleTimeString());
-  }catch(e){if(id===run)status('Slow or offline. Retrying…',true)}
-  if(id===run)timer=setTimeout(()=>poll(id),10000);
-}
-function start(){run++;clearTimeout(timer);data=[];info=null;clearShapes();series.setData([]);el('setup').textContent='';load(run);loadInfo(run)}
 el('tt').onclick=async()=>{
   const out=el('ttOut'),btn=el('tt'),coins=['BTC','ETH','SOL','XRP','BNB'];
-  const tests=[['DAILY SWING','daily','1Dutc',trendRun,Date.UTC(2019,0,1)],['4H SWING','swing4','4H',trendRun,Date.UTC(2021,0,1)],['4H REVERSAL','rev4','4H',reversalRun,Date.UTC(2021,0,1)]];
+  const tests=[['DAILY SWING','daily','1Dutc',trendRun,Date.UTC(2019,0,1)],['4H SWING','swing4','4H',trendRun,Date.UTC(2021,0,1)]];
   const cache={};let text='';
   btn.disabled=true;
   try{
@@ -338,6 +207,5 @@ async function loadCoins(){
   }catch(e){setTimeout(loadCoins,5000)}
 }
 el('sym').onchange=el('tf').onchange=start;
-el('showZ').onchange=el('showP').onchange=()=>data.length&&draw();
 calc();showJournal();start();loadCoins();
 </script></body></html>
