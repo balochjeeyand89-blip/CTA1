@@ -15,82 +15,35 @@ select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-r
 .card label{display:inline-block;margin:0 6px 6px 0}.card button{margin:4px 4px 0 0}
 .card .row{border-top:1px solid #1b2b38;padding:6px 0}
 body.simple .adv{display:none}
-</style></head><body class="simple">
-<div class="bar">
-<select id="sym"><option>BTC-USDT-SWAP</option><option>ETH-USDT-SWAP</option><option>SOL-USDT-SWAP</option><option>APT-USDT-SWAP</option></select>
-<select id="tf"><option value="5m">5m</option><option value="15m">15m</option><option value="1H" selected>1h</option><option value="4H">4h</option><option value="1Dutc">1D</option></select>
-<label><input type="checkbox" id="showZ" checked> Zones</label>
-<label><input type="checkbox" id="showT" checked> Trade lines</label>
-<label class="adv"><input type="checkbox" id="showP" checked> Patterns</label>
-<label class="adv"><input type="checkbox" id="showI" checked> ICT</label>
-<label><input type="checkbox" id="simple" checked> Simple view</label>
-</div>
-<div class="bar"><button id="report" style="background:#1f7a55;font-weight:600">Copy report</button><span id="copied"></span></div>
-<textarea id="box" hidden readonly style="width:95%;height:120px;margin:8px"></textarea>
-<div id="status">Loading…</div>
-<div id="chart"></div>
-<div id="setup"></div>
-<div id="pats" class="adv"></div>
-<div id="hist" class="adv"></div>
-<div class="bar adv"><button id="test">Run long backtest</button><button id="diag">Diagnose</button></div>
-<div class="card adv"><b>Self-learning (automatic, 1h breakout)</b><div id="learnOut" style="white-space:pre-line">Starting soon…</div></div>
-<div class="card"><b>Zone bounce test (1h)</b><br><button id="zt" style="background:#1f7a55;font-weight:600">Run zone test</button><div id="ztOut" style="white-space:pre-line">Not tested yet. Treat every signal as practice.</div></div>
-<div class="card adv"><b>Auto test (no typing needed)</b><br>
-<button id="auto" style="background:#1f7a55;font-weight:600">Run auto test</button>
-<div id="autoOut" style="white-space:pre-line"></div></div>
+</style></head><body>
+<div class="bar"><select id="sym"><option>BTC-USDT-SWAP</option><option>ETH-USDT-SWAP</option><option>SOL-USDT-SWAP</option></select>
+<select id="tf"><option value="15m">15m</option><option value="1H">1h</option><option value="4H">4h</option><option value="1Dutc" selected>1D</option></select>
+<label><input type="checkbox" id="showZ" checked> Zones</label><label><input type="checkbox" id="showP"> Patterns</label></div>
+<div id="status">Loading…</div><div id="chart"></div>
+<div id="setup"></div><div id="pats"></div>
+<div class="card"><b>Daily trend test</b><br><button id="tt" style="background:#1f7a55;font-weight:600">Run trend test</button><div id="ttOut" style="white-space:pre-line">Not tested yet. Practice only.</div></div>
 <div class="card"><b>Position size calculator</b><br>
-<label>Risk $<br><input id="cRisk" inputmode="decimal" value="5"></label>
-<label>Entry<br><input id="cEntry" inputmode="decimal"></label>
-<label>Stop<br><input id="cStop" inputmode="decimal"></label>
-<label>Target<br><input id="cTp" inputmode="decimal"></label><br>
-<button id="cUse">Use signal</button><button id="jAdd">Save to journal</button>
-<div id="cOut"></div></div>
+<label>Risk $<br><input id="cRisk" inputmode="decimal" value="5"></label><label>Entry<br><input id="cEntry" inputmode="decimal"></label>
+<label>Stop<br><input id="cStop" inputmode="decimal"></label><label>Target<br><input id="cTp" inputmode="decimal"></label><br>
+<button id="cUse">Use signal</button><button id="jAdd">Save to journal</button><div id="cOut"></div></div>
 <div class="card"><b>Practice journal</b><div id="jSum"></div><div id="jList"></div></div>
-<div id="dx" class="adv" style="padding:8px 12px;line-height:1.6;white-space:pre-line;color:#ffd166"></div>
-<div id="result" class="adv"></div>
 <script>
 const el=id=>document.getElementById(id);
 const status=(t,bad)=>{el('status').textContent=t;el('status').className=bad?'bad':''};
-if(!window.LightweightCharts){status('Chart library did not load. Reload the page.',true)}
-const chart=LightweightCharts.createChart(el('chart'),{autoSize:true,
-layout:{background:{color:'#101b24'},textColor:'#9db3c1'},
+const chart=LightweightCharts.createChart(el('chart'),{autoSize:true,layout:{background:{color:'#101b24'},textColor:'#9db3c1'},
 grid:{vertLines:{color:'#1b2b38'},horzLines:{color:'#1b2b38'}},timeScale:{timeVisible:true}});
-const series=chart.addCandlestickSeries();
-const off=-new Date().getTimezoneOffset()*60;
-const COST=0.0014;               // assumed round-trip fees + slippage
-let lastD=null,data=[],lines=[],run=0,timer;
-
-async function get(extra,path='candles'){
-  const c=new AbortController(),t=setTimeout(()=>c.abort(),25000);
-  try{
-    const r=await fetch(`https://www.okx.com/api/v5/market/${path}?instId=${el('sym').value}&bar=${el('tf').value}&${extra}`,{signal:c.signal});
-    const j=await r.json();
-    if(j.code!=='0')throw new Error(j.msg);
-    return j.data.map(x=>({time:x[0]/1000+off,ms:x[0],open:+x[1],high:+x[2],low:+x[3],close:+x[4],vol:+x[5],done:x[8]==='1'})).reverse();
-  }finally{clearTimeout(t)}
+const series=chart.addCandlestickSeries(),off=-new Date().getTimezoneOffset()*60,COST=0.0014;
+let data=[],lines=[],run=0,timer,info=null;
+async function get(limit){
+  const j=await (await fetch(`https://www.okx.com/api/v5/market/candles?instId=${el('sym').value}&bar=${el('tf').value}&limit=${limit}`)).json();
+  if(j.code!=='0')throw new Error(j.msg);
+  return j.data.map(x=>({time:x[0]/1000+off,ms:x[0],open:+x[1],high:+x[2],low:+x[3],close:+x[4],vol:+x[5],done:x[8]==='1'})).reverse();
 }
-
-function indicators(d){
-  let ema=d[0].close,atr=d[0].high-d[0].low;
-  return d.map((b,i)=>{
-    const p=i?d[i-1].close:b.close;
-    ema+=(b.close-ema)*2/51;
-    atr+=(Math.max(b.high-b.low,Math.abs(b.high-p),Math.abs(b.low-p))-atr)/14;
-    return{ema,atr};
-  });
-}
-// A swing at j is only known 3 candles later, so it never repaints
 function swing(d,j,key){
   const s=key==='high'?1:-1;
   for(let k=1;k<=3;k++) if(s*(d[j][key]-d[j-k][key])<=0||s*(d[j][key]-d[j+k][key])<0) return false;
   return true;
 }
-function lastSwing(d,i,key){for(let j=i-3;j>=3;j--) if(swing(d,j,key))return d[j][key];return null}
-
-const isScalp=()=>['5m','15m'].includes(el('tf').value);
-const isSimple=()=>!!el('simple').checked;
-function signal(d,ind,i){return isSimple()?bounce(d,ind,i):isScalp()?ict(d,ind,i):breakout(d,ind,i)}
-// support and resistance: swing points from the last 200 candles, touched at least twice
 function zones(d,i,atr){
   const p=[];
   for(let j=Math.max(3,i-200);j<=i-3;j++){if(swing(d,j,'high'))p.push(d[j].high);if(swing(d,j,'low'))p.push(d[j].low)}
@@ -100,138 +53,7 @@ function zones(d,i,atr){
   for(const v of p){if(g.length&&v-g[0]>0.5*atr){close();g=[]}g.push(v)}
   close();return out;
 }
-// price comes back to a zone and is rejected by it
-function bounce(d,ind,i){
-  if(i<60)return{why:'Not enough history'};
-  const c=d[i],atr=ind[i].atr;
-  for(const z of zones(d,i,atr))for(const s of [1,-1]){
-    const tip=s>0?c.low:c.high;
-    if(!(s*(tip-z)<=0.25*atr&&s*(tip-z)>=-atr&&s*(c.close-z)>0&&s*(c.close-c.open)>0&&s*(d[i-1].close-z)>0))continue;
-    const sl=tip-s*0.25*atr,risk=s*(c.close-sl);
-    if(risk<0.5*atr||risk>3*atr)return{why:'Stop distance is not suitable'};
-    if(COST*c.close/risk>0.25)return{why:'Fees are too large for this stop size'};
-    const target=c.close+s*2*risk;
-    return{s,i,level:z,entry:c.close,sl,risk,atr,target,rr:2,tp:[target],zone:true};
-  }
-  return{why:'Price is not rejecting a support or resistance zone'};
-}
-// s=1 long, s=-1 short. Break of structure, then point of interest, then liquidity sweep
-function ict(d,ind,i){
-  if(i<60)return{why:'Not enough history'};
-  const atr=ind[i].atr,c=d[i];
-  for(let b=i-3;b>=i-40;b--){
-    for(const s of [1,-1]){
-      const key=s>0?'high':'low',opp=s>0?'low':'high';
-      const bos=lastSwing(d,b-1,key);
-      if(bos===null||!(s*(d[b].close-bos)>0&&s*(d[b-1].close-bos)<=0))continue;
-      let o=b-1;
-      for(let j=b-20;j<b;j++)if(s*(d[o][opp]-d[j][opp])>0)o=j;
-      const far=d[o][opp],near=d[o][s>0?'high':'low'];
-      if(d.slice(b,i+1).some(x=>s*(x.close-far)<0))return{why:'Point of interest broke, waiting for new structure'};
-      const target=s>0?Math.max(...d.slice(b,i-2).map(x=>x.high),d[b].high):Math.min(...d.slice(b,i-2).map(x=>x.low),d[b].low);
-      const level=lastSwing(d,i-2,opp);
-      const map={dir:s,b,o,bos,far,near,level,target};
-      const wait=why=>({why,map});
-      if(level===null)return wait('No liquidity level yet');
-      const three=d.slice(i-2,i+1);
-      const ext=s>0?Math.min(...three.map(x=>x.low)):Math.max(...three.map(x=>x.high));
-      if(!(s*(level-ext)>0))return wait('Structure broke. Waiting for liquidity sweep');
-      if(!(s*(near-ext)>=0))return wait('Sweep has not reached the point of interest');
-      if(!(s*(c.close-level)>0&&s*(c.close-c.open)>0))return wait('Sweep seen. Waiting for reversal candle');
-      const sl=ext-s*0.1*atr,risk=s*(c.close-sl),rr=s*(target-c.close)/risk;
-      if(risk<0.5*atr||risk>3*atr)return wait('Stop distance is not suitable');
-      if(COST*c.close/risk>0.3)return wait('Fees are too large for this stop size');
-      if(rr<1.5)return wait('Target is too close (below 1.5R)');
-      return{s,i,level,entry:c.close,sl,risk,atr,target,rr,tp:[target],map};
-    }
-  }
-  return{why:'Waiting for a break of structure'};
-}
-function drawMap(d,m){
-  if(!m)return;
-  const n=d.length-1;
-  const add=l=>{shapes.push(l);return l};
-  const opts={lastValueVisible:false,priceLineVisible:false,crosshairMarkerVisible:false,autoscaleInfoProvider:()=>null};
-  const line=(from,v,color,title,style=0)=>{
-    add(chart.addLineSeries({...opts,color,lineWidth:1,lineStyle:style,title})).setData([{time:d[from].time,value:v},{time:d[n].time,value:v}]);
-  };
-  const box=(from,a,b,rgb)=>{
-    const f=`rgba(${rgb},.18)`;
-    add(chart.addBaselineSeries({...opts,baseValue:{type:'price',price:b},lineWidth:1,
-      topLineColor:`rgba(${rgb},.6)`,bottomLineColor:`rgba(${rgb},.6)`,
-      topFillColor1:f,topFillColor2:f,bottomFillColor1:f,bottomFillColor2:f}))
-      .setData(d.slice(from).map(x=>({time:x.time,value:a})));
-  };
-  box(m.o,m.near,m.far,'90,200,120');
-  line(m.o,m.near,'#5ac878','POI');
-  line(Math.max(0,m.b-10),m.bos,'#c9a7ff','BOS');
-  if(m.level!==null)line(Math.max(0,n-30),m.level,'#ffd166','LQ',2);
-  line(m.b,m.target,'#6fb7ff',m.dir>0?'BSL':'SSL');
-}
-let hist=[],histKey='',deep=false;
-const ictOn=()=>!isSimple()&&el('showI').checked&&isScalp();
-function clearHist(){hist.forEach(x=>chart.removeSeries(x));hist=[];histKey='';el('hist').textContent=''}
-const ghost={lastValueVisible:false,priceLineVisible:false,crosshairMarkerVisible:false,autoscaleInfoProvider:()=>null};
-// green = target side, red = stop side
-function tradeBoxes(d,from,to,entry,target,sl,out){
-  for(const [v,rgb] of [[target,'38,200,130'],[sl,'240,80,80']]){
-    const f=`rgba(${rgb},.25)`;
-    const x=chart.addBaselineSeries({...ghost,baseValue:{type:'price',price:entry},lineWidth:1,
-      topLineColor:`rgb(${rgb})`,bottomLineColor:`rgb(${rgb})`,
-      topFillColor1:f,topFillColor2:f,bottomFillColor1:f,bottomFillColor2:f});
-    x.setData(d.slice(from,to+1).map(c=>({time:c.time,value:v})));
-    out.push(x);
-  }
-}
-function pastTrades(d,ind){
-  const list=[];
-  for(let i=60;i<d.length-1;i++){
-    const x=ict(d,ind,i);
-    if(!x.s)continue;
-    const entry=d[i+1].open,risk=x.s*(entry-x.sl);
-    if(risk<=0||x.s*(x.target-entry)<=0)continue;
-    let j=i+1,exit=null,result='open';
-    for(;j<d.length;j++){
-      const b=d[j];
-      if(x.s>0?b.low<=x.sl:b.high>=x.sl){exit=x.sl;result='loss';break}
-      if(x.s>0?b.high>=x.target:b.low<=x.target){exit=x.target;result='win';break}
-    }
-    if(exit===null){j=d.length-1;exit=d[j].close}
-    list.push({i,j,entry,exit,result,sl:x.sl,target:x.target,r:x.s*(exit-entry)/risk-COST*entry/risk});
-    i=j;
-  }
-  return list;
-}
-function drawHistory(d,ind){
-  if(!ictOn()){clearHist();if(el('showI').checked)el('hist').textContent='ICT works only on 5m and 15m';return}
-  const key=el('sym').value+el('tf').value+d.length+d[d.length-1].ms;
-  if(key===histKey)return;      // redraw only when a candle closes
-  clearHist();histKey=key;
-  const all=pastTrades(d,ind),done=all.filter(t=>t.result!=='open');
-  for(const t of all.slice(-30)){
-    tradeBoxes(d,t.i,t.j,t.entry,t.target,t.sl,hist);
-    const l=chart.addLineSeries({...ghost,color:'#fff',lineWidth:1,lineStyle:2});
-    l.setData([{time:d[t.i].time,value:t.entry},{time:d[t.j].time,value:t.exit}]);
-    hist.push(l);
-  }
-  const wins=done.filter(t=>t.result==='win').length,net=done.reduce((a,t)=>a+t.r,0);
-  el('hist').textContent=`ICT on this chart (${d.length} candles): ${done.length} closed trades, ${wins} hit TP, ${done.length-wins} hit SL, net ${net.toFixed(2)}R after fees`;
-}
-async function deepen(id){
-  if(deep||!ictOn()||!data.length)return;
-  deep=true;
-  try{
-    while(data.length<1400){
-      const older=await get('limit=300&after='+data[0].ms);
-      if(id!==run||!older.length)break;
-      data=older.concat(data);series.setData(data);draw();
-    }
-  }catch(e){}
-  deep=false;
-}
-// Looks at 1h, 4h and 1D together. Only candles already closed at that moment are used.
 const HTF=[['1h','1H',36e5],['4h','4H',144e5],['1D','1Dutc',864e5]];
-let htf={};
 function trendSeries(d,len){
   let e=d.length?d[0].close:0;const ema=d.map(c=>e+=(c.close-e)*2/21);
   return d.map((c,i)=>({end:+c.ms+len,t:i<25?0:c.close>ema[i]&&ema[i]>ema[i-5]?1:c.close<ema[i]&&ema[i]<ema[i-5]?-1:0}));
@@ -247,34 +69,20 @@ function trendsAt(h,time){
 }
 const agrees=(h,time,side)=>trendsAt(h,time).filter(x=>x.t===side).length>=2;
 const describe=list=>list.map(x=>`${x.name} ${x.t>0?'UP':x.t<0?'DOWN':'FLAT'}`).join(', ');
-function needHigher(){
-  const sym=el('sym').value,have=htf[sym];
-  if(have&&(have.busy||Date.now()-have.at<3e5))return;
-  htf[sym]={busy:true,h:have&&have.h,at:0};
-  higher(sym,Date.now()).then(h=>{htf[sym]={h,at:Date.now()};if(data.length)draw()})
-    .catch(()=>{htf[sym]={h:null,at:Date.now()-27e4}});
-}
-function breakout(d,ind,i){
-  if(i<60)return{why:'Not enough history'};
-  const b=d[i],{ema,atr}=ind[i];
-  const vols=d.slice(i-20,i).map(x=>x.vol).sort((a,c)=>a-c);
-  for(const s of [1,-1]){
-    const level=lastSwing(d,i-1,s>0?'high':'low');
-    if(level===null)continue;
-    const edge=level+s*0.25*atr;
-    if(!(s*(b.close-edge)>0&&s*(d[i-1].close-edge)<=0))continue;
-    if(s*(b.close-ema)<=0)return{why:'Breakout is against the EMA 50 trend'};
-    if(b.vol<=1.5*vols[10])return{why:'Breakout volume is too low'};
-    const last=d.slice(i-4,i+1);
-    const sl=s>0?Math.min(...last.map(x=>x.low))-0.25*atr:Math.max(...last.map(x=>x.high))+0.25*atr;
-    const risk=Math.abs(b.close-sl);
-    if(risk<0.8*atr||risk>3*atr)return{why:'Stop distance is outside 0.8–3 ATR'};
-    if(COST*b.close/risk>0.3)return{why:'Fees are too large for this stop size'};
-    return{s,i,level,entry:b.close,sl,risk,atr,tp:[1,2,3].map(r=>b.close+s*r*risk)};
+async function candles(sym,bar,from){
+  let d=[],fails=0;
+  while(!d.length||+d[0].ms>from){
+    try{
+      const url=`https://www.okx.com/api/v5/market/${d.length?'history-candles':'candles'}?instId=${sym}&bar=${bar}&limit=300${d.length?'&after='+d[0].ms:''}`;
+      const j=await (await fetch(url)).json();
+      if(j.code!=='0')throw new Error(j.msg);
+      if(!j.data.length)break;
+      d=j.data.map(x=>({ms:x[0],open:+x[1],high:+x[2],low:+x[3],close:+x[4],vol:+x[5],done:x[8]==='1'})).reverse().concat(d);
+      fails=0;await new Promise(r=>setTimeout(r,150));
+    }catch(e){if(++fails>5)throw e;await new Promise(r=>setTimeout(r,2000))}
   }
-  return{why:'No confirmed breakout'};
+  return d.filter(x=>x.done);
 }
-
 let shapes=[];
 function clearShapes(){shapes.forEach(x=>chart.removeSeries(x));shapes=[];series.setMarkers([]);el('pats').textContent=''}
 function zigzag(d){
@@ -332,7 +140,7 @@ function patterns(d,atr){
 }
 function drawPatterns(d,atr){
   clearShapes();
-  if(isSimple()||!el('showP').checked)return;
+  if(!el('showP').checked)return;
   const found=patterns(d,atr),marks=[];
   for(const f of found){
     for(const pts of f.lines){
@@ -348,251 +156,110 @@ function drawPatterns(d,atr){
   el('pats').textContent='Patterns: '+(found.length?found.map(f=>f.name).join(', '):'none right now');
 }
 
-function draw(){
-  const d=data.filter(x=>x.done),ind=indicators(d),n=d.length-1;
-  lines.forEach(l=>series.removePriceLine(l));lines=[];
-  const line=(price,color,title,style=0)=>lines.push(series.createPriceLine({price,color,title,lineStyle:style,lineWidth:1}));
-  const price=data[data.length-1].close,f=v=>+v.toPrecision(6);
-  if(el('showZ').checked){
-    const lv=[];
-    if(isSimple())lv.push(...zones(d,n,ind[n].atr));
-    else for(let j=n-3;j>=3&&lv.length<8;j--)for(const k of ['high','low'])
-      if(swing(d,j,k)&&!lv.some(v=>Math.abs(v-d[j][k])<ind[n].atr/2))lv.push(d[j][k]);
-    const near=(a)=>a.sort((x,y)=>Math.abs(x-price)-Math.abs(y-price)).slice(0,2);
-    near(lv.filter(v=>v>price)).forEach(v=>line(v,'#e0685c','Resistance',2));
-    near(lv.filter(v=>v<=price)).forEach(v=>line(v,'#4fb08a','Support',2));
-  }
-  drawPatterns(d,ind[n].atr);
-  const now=signal(d,ind,n);
-  let sig=null,why=now.why;
-  if(ictOn())drawMap(d,sig?sig.map:now.map);
-  drawHistory(d,ind);
-  for(let i=n;i>n-3&&!sig;i--){
-    const x=signal(d,ind,i);
-    if(!x.s)continue;
-    const after=data.filter(c=>c.ms>d[i].ms);
-    if(after.some(c=>x.s>0?c.low<=x.sl:c.high>=x.sl))why='Last setup hit its stop';
-    else if(x.s*(price-x.entry)>0.5*x.atr)why='Price has already moved too far';
-    else sig=x;
-  }
-  needHigher();
-  const h=htf[el('sym').value]?.h;
-  let trendLine=h?'Timeframes: '+describe(trendsAt(h,Date.now())):'Checking 1h, 4h and 1D…';
-  if(sig){
-    const side=sig.s>0?'LONG':'SHORT';
-    if(!h){why=trendLine;sig=null}
-    else if(!agrees(h,+d[sig.i].ms+(d[n].ms-d[n-1].ms),sig.s)){why=`${side} setup found, but 1h, 4h and 1D do not support it`;sig=null}
-  }
-  if(sig&&sig.target&&ictOn())tradeBoxes(d,Math.max(0,sig.i-3),n,sig.entry,sig.target,sig.sl,shapes);
-  if(!sig){el('setup').textContent=`WAIT\n${why||'No valid setup'}\n${trendLine}`;return}
-  if(el('showT').checked){
-    line(sig.entry,'#e6edf2','Entry');line(sig.sl,'#ff5d5d','SL');
-    sig.tp.forEach((v,k)=>line(v,'#5dd39e',sig.target?'TP':'TP'+(k+1)));
-  }
-  const bar=d[n].ms-d[n-1].ms,t=+d[sig.i].ms+bar;
-  const plan=sig.zone?`TP ${f(sig.target)} (2R)
-Why: price rejected the zone at ${f(sig.level)}`:sig.target?`TP ${f(sig.target)} (${sig.rr.toFixed(1)}R)
-Why: break of structure, sweep of ${f(sig.level)} into point of interest`
-  :`TP1 ${f(sig.tp[0])} (1R)
-TP2 ${f(sig.tp[1])} (2R)
-TP3 ${f(sig.tp[2])} (3R)
-Why: closed beyond ${f(sig.level)} with volume, in EMA 50 direction${opinion(d,ind,sig)}`;
-  el('setup').textContent=`${sig.s>0?'LONG':'SHORT'} (${sig.zone?'zone bounce':sig.target?'scalp':'breakout'})
-Entry ${f(sig.entry)}
-Stop ${f(sig.sl)}
-${plan}
-${trendLine}
-Invalid if stop is hit
-Signal ${new Date(t).toLocaleString()}
-Expires ${new Date(t+2*bar).toLocaleString()}`;
-}
 
+// Daily trend following: buy a new N-day closing high, leave below a stop that only moves up
+const WIN=[20,60,120];
+function trendRun(d){
+  const on=WIN.map(()=>false),stop=WIN.map(()=>0),pos=[];
+  d.forEach((c,i)=>{
+    WIN.forEach((n,k)=>{
+      if(i<n)return;
+      let hi=-Infinity,lo=Infinity;for(let j=i-n;j<i;j++){hi=Math.max(hi,d[j].close);lo=Math.min(lo,d[j].close)}
+      const mid=(hi+lo)/2;
+      if(!on[k]){if(c.close>hi){on[k]=true;stop[k]=mid}}
+      else if(c.close<stop[k])on[k]=false;else stop[k]=Math.max(stop[k],mid);
+    });
+    pos.push(on.filter(Boolean).length/WIN.length);
+  });
+  const active=stop.filter((v,k)=>on[k]);
+  return{pos,exit:active.length?Math.max(...active):null};
+}
+function indicators(d){
+  let ema=d[0].close,atr=d[0].high-d[0].low;
+  return d.map((b,i)=>{
+    const p=i?d[i-1].close:b.close;
+    ema+=(b.close-ema)*2/51;
+    atr+=(Math.max(b.high-b.low,Math.abs(b.high-p),Math.abs(b.low-p))-atr)/14;
+    return{ema,atr};
+  });
+}
+function draw(){
+  const d=data.filter(x=>x.done);
+  lines.forEach(l=>series.removePriceLine(l));lines=[];
+  if(d.length<30)return;
+  const line=(price,color,title,style=0)=>lines.push(series.createPriceLine({price,color,title,lineStyle:style,lineWidth:1}));
+  const price=data[data.length-1].close,atr=indicators(d)[d.length-1].atr,f=v=>+v.toPrecision(6);
+  if(el('showZ').checked){
+    const z=zones(d,d.length-1,atr).sort((a,b)=>Math.abs(a-price)-Math.abs(b-price));
+    z.filter(v=>v>price).slice(0,2).forEach(v=>line(v,'#e0685c','Resistance',2));
+    z.filter(v=>v<=price).slice(0,2).forEach(v=>line(v,'#4fb08a','Support',2));
+  }
+  drawPatterns(d,atr);
+  if(!info){el('setup').textContent='Checking the daily trend…';return}
+  const share=info.pos,frames='Timeframes: '+describe(trendsAt(info.h,Date.now()));
+  if(share>0&&info.exit){
+    line(info.exit,'#ff5d5d','Exit');
+    el('setup').textContent=`DAILY TREND: UP (${Math.round(share*3)} of 3 windows)
+Entry ${f(price)}
+Stop ${f(info.exit)}
+Rule: stay while the daily candle closes above the stop. No fixed target.
+${frames}`;
+  }else el('setup').textContent=`DAILY TREND: NO TRADE (stay in cash)
+${frames}`;
+}
+async function loadInfo(id){
+  try{
+    const sym=el('sym').value,d=await candles(sym,'1Dutc',Date.now()-500*864e5),h=await higher(sym,Date.now()),t=trendRun(d);
+    if(id!==run)return;
+    info={pos:t.pos[t.pos.length-1],exit:t.exit,h};if(data.length)draw();
+  }catch(e){if(id===run)setTimeout(()=>loadInfo(id),8000)}
+}
 async function load(id){
   try{
-    status('Loading candles… (slow internet may take a while)');
-    const d=await get('limit=300');
-    if(id!==run)return;
+    const d=await get(300);if(id!==run)return;
     data=d;
     const dec=Math.max(...d.slice(-50).map(b=>(String(b.close).split('.')[1]||'').length));
     series.applyOptions({priceFormat:{type:'price',precision:dec,minMove:10**-dec}});
-    series.setData(d);draw();
-    status('Updated '+new Date().toLocaleTimeString());
-    deepen(id);
-    timer=setTimeout(()=>poll(id),5000);
+    series.setData(d);draw();status('Updated '+new Date().toLocaleTimeString());
+    timer=setTimeout(()=>poll(id),10000);
   }catch(e){if(id===run){status('Could not load: '+e.message+'. Retrying…',true);timer=setTimeout(()=>load(id),5000)}}
 }
 async function poll(id){
   try{
-    const d=await get('limit=3');
-    if(id!==run)return;
-    const last=data[data.length-1].time;
-    if(d[0].time>last)return load(id);      // gap: reload everything
-    for(const b of d.filter(b=>b.time>=last)){
-      const k=data.findIndex(x=>x.time===b.time);
-      if(k<0)data.push(b);else data[k]=b;
-    }
-    for(const b of d){const k=data.findIndex(x=>x.time===b.time);if(k>=0)data[k]=b}
-    d.filter(b=>b.time>=last).forEach(b=>series.update(b));
-    draw();status('Updated '+new Date().toLocaleTimeString());
+    const d=await get(3);if(id!==run)return;
+    if(d[0].time>data[data.length-1].time)return load(id);
+    for(const b of d){const k=data.findIndex(x=>x.time===b.time);if(k>=0)data[k]=b;else if(b.time>data[data.length-1].time)data.push(b)}
+    series.update(data[data.length-1]);draw();status('Updated '+new Date().toLocaleTimeString());
   }catch(e){if(id===run)status('Slow or offline. Retrying…',true)}
-  if(id===run)timer=setTimeout(()=>poll(id),5000);
+  if(id===run)timer=setTimeout(()=>poll(id),10000);
 }
-function start(){
-  run++;clearTimeout(timer);data=[];lastD=null;deep=false;clearShapes();clearHist();series.setData([]);
-  el('setup').textContent=el('result').textContent=el('dx').textContent='';
-  load(run);
-}
-
-el('test').onclick=async()=>{
-  const id=run,out=el('result'),btn=el('test');
-  if(!data.length)return;
-  btn.disabled=true;out.textContent='Downloading history…';
+function start(){run++;clearTimeout(timer);data=[];info=null;clearShapes();series.setData([]);el('setup').textContent='';load(run);loadInfo(run)}
+el('tt').onclick=async()=>{
+  const out=el('ttOut'),btn=el('tt'),coins=['BTC','ETH','SOL','XRP','BNB'],days={};
+  btn.disabled=true;
   try{
-    let d=data.slice(),fails=0;
-    const days={'5m':60,'15m':180,'1H':365,'4H':365,'1Dutc':1095}[el('tf').value];
-    const from=Date.now()-days*864e5;
-    while(+d[0].ms>from){
-      let older;
-      try{older=await get('limit=300&after='+d[0].ms,'history-candles');fails=0}
-      catch(e){if(++fails>5)throw e;await new Promise(r=>setTimeout(r,2000));continue}
-      if(id!==run)return;
-      if(!older.length)break;
-      d=older.concat(d);
-      out.textContent=`Downloading history… ${Math.min(100,Math.round(100*(Date.now()-d[0].ms)/(days*864e5)))}%`;
-      await new Promise(r=>setTimeout(r,150));
-    }
-    if(id!==run)return;
-    d=d.filter(x=>x.done);
-    lastD=d;
-    const ind=indicators(d),res=[],when=[];
-    for(let i=60;i<d.length-1;i++){
-      const x=signal(d,ind,i);
-      if(!x.s)continue;
-      const entry=d[i+1].open,risk=x.s*(entry-x.sl);
-      if(risk<=0)continue;
-      let left=1,r=0,hit=0,j=i+1;
-      if(x.target&&x.s*(x.target-entry)<=0)continue;
-      for(;j<d.length&&left>0.001;j++){
-        const b=d[j];
-        if(x.s>0?b.low<=x.sl:b.high>=x.sl){r-=left;left=0;break}   // stop first
-        if(x.target){
-          if(x.s>0?b.high>=x.target:b.low<=x.target){r=x.s*(x.target-entry)/risk;left=0;break}
-          continue;
-        }
-        while(hit<3){
-          const tp=entry+x.s*(hit+1)*risk;
-          if(x.s>0?b.high<=tp:b.low>=tp)break;
-          const part=[0.5,0.3,0.2][hit];r+=part*(hit+1);left-=part;hit++;
-        }
+    for(const c of coins){
+      out.textContent=`Downloading ${c}…`;
+      const d=await candles(c+'-USDT-SWAP','1Dutc',Date.UTC(2019,0,1)),{pos}=trendRun(d);
+      for(let i=121;i<d.length;i++){
+        const move=d[i].close/d[i-1].close-1;
+        (days[d[i].ms]||=[]).push([pos[i-1]*move-COST/2*Math.abs(pos[i-1]-pos[i-2]),move]);
       }
-      if(left>0.001)break;
-      res.push(r-COST*entry/risk);when.push(+d[i].ms);i=j;
     }
-    const win=res.filter(v=>v>0),sum=a=>a.reduce((s,v)=>s+v,0);
-    let eq=0,peak=0,dd=0;
-    res.forEach(v=>{eq+=v;peak=Math.max(peak,eq);dd=Math.max(dd,peak-eq)});
-    const loss=-sum(res.filter(v=>v<=0));
-    const mid=(+d[0].ms+ +d[d.length-1].ms)/2;
-    const half=f=>{const a=res.filter((v,k)=>f(when[k]));return a.length?`${sum(a).toFixed(2)}R from ${a.length} trades`:'no trades'};
-    out.textContent=res.length?`Strategy: ${isScalp()?'Scalp (BOS + sweep)':'Breakout'}
-Period: ${new Date(+d[0].ms).toLocaleDateString()} to ${new Date(+d[d.length-1].ms).toLocaleDateString()}
-First half: ${half(t=>t<mid)}
-Second half: ${half(t=>t>=mid)}
-Candles: ${d.length}
-Trades: ${res.length}
-Win rate: ${(100*win.length/res.length).toFixed(0)}%
-Net: ${sum(res).toFixed(2)}R
-Average per trade: ${(sum(res)/res.length).toFixed(2)}R
-Profit factor: ${loss?(sum(win)/loss).toFixed(2):'no losses'}
-Max drawdown: ${dd.toFixed(2)}R
-Fees and slippage included. Funding not included.${res.length<200?'\nToo few trades to judge this strategy.':''}`:'No trades in this history.';
-  }catch(e){out.textContent='Backtest failed: '+e.message+'. Try again.'}
-  finally{btn.disabled=false}
-};
-el('sym').onchange=el('tf').onchange=start;
-el('showZ').onchange=el('showT').onchange=el('showP').onchange=()=>data.length&&draw();
-el('showI').onchange=()=>{histKey='';if(data.length){draw();deepen(run)}};
-async function loadCoins(){
-  try{
-    const j=await (await fetch('https://www.okx.com/api/v5/public/instruments?instType=SWAP')).json();
-    const ids=j.data.filter(x=>x.instId.endsWith('-USDT-SWAP')&&x.state==='live').map(x=>x.instId).sort();
-    if(!ids.length)throw new Error('empty list');
-    const sel=el('sym'),now=sel.value;
-    sel.innerHTML=ids.map(i=>`<option>${i}</option>`).join('');
-    sel.value=ids.includes(now)?now:ids[0];
-  }catch(e){setTimeout(loadCoins,5000)}
-}
-el('report').onclick=async()=>{
-  const text=['CTA REPORT',new Date().toLocaleString(),el('sym').value+' '+el('tf').value,el('status').textContent,
-    'SIGNAL:',el('setup').textContent,el('pats').textContent,el('hist').textContent,
-    el('dx').textContent,'ZONE TEST:',el('ztOut').textContent,'LEARNER:',el('learnOut').textContent,'AUTO TEST:',el('autoOut').textContent,'JOURNAL:',el('jSum').textContent,'BACKTEST:',el('result').textContent||'not run',
-    'LAST 10 CANDLES (time,open,high,low,close,volume):',
-    ...data.slice(-10).map(b=>[new Date(+b.ms).toISOString().slice(5,16),b.open,b.high,b.low,b.close,Math.round(b.vol)].join(','))].join('\n');
-  try{await navigator.clipboard.writeText(text);el('copied').textContent='Copied. Paste it in the chat.'}
-  catch(e){el('box').hidden=false;el('box').value=text;el('box').select();el('copied').textContent='Copy all the text below.'}
-};
-function diagnose(d){
-  const ind=indicators(d);
-  // long EMA on the same candles stands in for the higher timeframe trend
-  const per={'5m':2400,'15m':800,'1H':200,'4H':300,'1Dutc':200}[el('tf').value];
-  let e=d[0].close;const trend=d.map(b=>e+=(b.close-e)*2/(per+1));
-  const sim=(i,s,entry,sl,target)=>{
-    const risk=s*(entry-sl);
-    for(let j=i+1;j<d.length;j++){
-      const b=d[j];
-      if(s>0?b.low<=sl:b.high>=sl)return{j,win:false,gross:-1,net:-1-COST*entry/risk};
-      if(s>0?b.high>=target:b.low<=target){const g=s*(target-entry)/risk;return{j,win:true,gross:g,net:g-COST*entry/risk}}
+    const keys=Object.keys(days).sort((a,b)=>a-b),half=Math.floor(keys.length/2);
+    const stat=(ks,k)=>{let e=1,peak=1,dd=0;for(const t of ks){e*=1+days[t].reduce((a,v)=>a+v[k],0)/days[t].length;peak=Math.max(peak,e);dd=Math.max(dd,1-e/peak)}return{ret:e-1,dd}};
+    let text='',pass=true;
+    for(const [name,ks] of [['Older half',keys.slice(0,half)],['Newer half',keys.slice(half)]]){
+      const t=stat(ks,0),h=stat(ks,1),p=v=>Math.round(100*v)+'%';
+      if(!(t.ret>0&&t.dd<h.dd))pass=false;
+      text+=`${name} (${new Date(+ks[0]).toLocaleDateString()} to ${new Date(+ks[ks.length-1]).toLocaleDateString()})
+  Trend rule: ${p(t.ret)} return, worst fall ${p(t.dd)}
+  Just holding: ${p(h.ret)} return, worst fall ${p(h.dd)}
+`;
     }
-    return null;
-  };
-  const T=[];
-  for(let i=60;i<d.length-1;i++){
-    const x=signal(d,ind,i);
-    if(!x.s)continue;
-    const s=x.s,entry=d[i+1].open,risk=s*(entry-x.sl);
-    const target=x.target||entry+s*2*risk;
-    if(risk<=0||s*(target-entry)<=0)continue;
-    const t=sim(i,s,entry,x.sl,target);
-    if(!t)continue;
-    t.i=i;t.s=s;t.rr=s*(target-entry)/risk;
-    t.withTrend=i>=per?s*(d[i].close-trend[i])>0:null;
-    if(!t.win){
-      t.wasUp=false;
-      for(let j=i+1;j<t.j;j++)if(s*((s>0?d[j].high:d[j].low)-entry)>=risk){t.wasUp=true;break}
-      t.later=d.slice(t.j,t.j+50).some(b=>s>0?b.high>=target:b.low<=target);
-    }
-    const w=sim(i,s,entry,x.sl-s*ind[i].atr,target);
-    t.wide=w?w.net:null;
-    T.push(t);i=t.j;
-  }
-  if(!T.length)return 'DIAGNOSIS: no trades found';
-  const sum=a=>a.reduce((p,v)=>p+v,0),mid=d.length/2;
-  const row=(f,key='net')=>{
-    const a=T.filter(t=>f(t)&&t[key]!==null),h=k=>sum(a.filter(t=>(t.i<mid)===k).map(t=>t[key])).toFixed(1);
-    return `${sum(a.map(t=>t[key])).toFixed(1)}R (${a.length} trades; halves ${h(true)} / ${h(false)})`;
-  };
-  const all=()=>true,lost=T.filter(t=>!t.win),pct=(a,b)=>b?Math.round(100*a/b)+'%':'-';
-  return `DIAGNOSIS ${el('sym').value} ${el('tf').value}
-Without fees: ${row(all,'gross')}
-With fees: ${row(all)}
-Win rate: ${pct(T.length-lost.length,T.length)} (random entry would be about ${Math.round(100*sum(T.map(t=>1/(1+t.rr)))/T.length)}%)
-LONG: ${row(t=>t.s>0)}
-SHORT: ${row(t=>t.s<0)}
-With the bigger trend: ${row(t=>t.withTrend===true)}
-Against the bigger trend: ${row(t=>t.withTrend===false)}
-Losing trades that were first 1R in profit: ${pct(lost.filter(t=>t.wasUp).length,lost.length)}
-Target reached within 50 candles after SL: ${pct(lost.filter(t=>t.later).length,lost.length)}
-With SL 1 ATR further away: ${row(all,'wide')}`;
-}
-el('diag').onclick=()=>{
-  const out=el('dx');
-  out.scrollIntoView({block:'center'});
-  if(!lastD){out.textContent='First tap "Run long backtest", wait for the result, then tap this button.';return}
-  out.textContent='Calculating… this can take up to a minute.';
-  setTimeout(()=>{
-    try{out.textContent=diagnose(lastD)}catch(e){out.textContent='Diagnosis error: '+e.message}
-    out.scrollIntoView({block:'start'});
-  },100);
+    out.textContent=text+(pass?'PASSED: profit in both halves with smaller falls than holding. Next: your 1-month practice.':'FAILED: do not trade it.')+'\nFees included. 5 large coins chosen today, so results look better than real life. No leverage.';
+  }catch(e){out.textContent='Could not finish: '+e.message+'. Tap again.'}
+  btn.disabled=false;
 };
 const num=id=>parseFloat(el(id).value.replace(',','.'));
 let journal=[];
@@ -615,6 +282,7 @@ el('cUse').onclick=()=>{
 };
 // result of a saved trade in R, fees included
 const rOf=t=>{const risk=Math.abs(t.entry-t.stop),fee=COST*t.entry/risk;
+  if(t.exit)return (t.side||1)*(t.exit-t.entry)/risk-fee;
   return t.result==='win'?Math.abs(t.tp-t.entry)/risk-fee:-1-fee};
 function saveJournal(){
   try{localStorage.setItem('ctaJournal',JSON.stringify(journal))}catch(e){el('cOut').textContent='Could not save on this phone.'}
@@ -629,7 +297,7 @@ function showJournal(){
     row.textContent=`${t.date} ${t.sym} ${t.tf} ${t.side>0?'LONG':'SHORT'} E ${t.entry} SL ${t.stop} TP ${t.tp??'-'} ${t.result?(t.result==='win'?'WIN ':'LOSS ')+rOf(t).toFixed(2)+'R':'OPEN'}`;
     const br=document.createElement('br');row.appendChild(br);
     const add=(label,fn)=>{const b=document.createElement('button');b.textContent=label;b.onclick=()=>{fn();saveJournal()};row.appendChild(b)};
-    if(!t.result){if(t.tp)add('Hit TP',()=>t.result='win');add('Hit SL',()=>t.result='loss')}
+    if(!t.result){if(t.tp)add('Hit TP',()=>t.result='win');add('Hit SL',()=>t.result='loss');add('Close at current price',()=>{if(t.sym!==el('sym').value){el('cOut').textContent='Select '+t.sym+' first.';return}t.exit=data[data.length-1].close;t.result=(t.side*(t.exit-t.entry)>0)?'win':'loss'})}
     add('Delete',()=>{if(!t.armed){t.armed=true;el('cOut').textContent='Tap Delete again to remove that trade.'}else journal.splice(journal.indexOf(t),1)});
     list.appendChild(row);
   });
@@ -640,183 +308,15 @@ el('jAdd').onclick=()=>{
   journal.push({date:new Date().toLocaleDateString(),sym:el('sym').value,tf:el('tf').value,side:p.side,entry:p.entry,stop:p.stop,tp:p.tp});
   saveJournal();el('cOut').textContent='Saved.';
 };
-calc();showJournal();
-const TEST_START=Date.UTC(2026,11,27);   // fixed, so results cannot be cherry-picked
-async function candles(sym,bar,from){
-  let d=[],fails=0;
-  while(!d.length||+d[0].ms>from){
-    try{
-      const url=`https://www.okx.com/api/v5/market/${d.length?'history-candles':'candles'}?instId=${sym}&bar=${bar}&limit=300${d.length?'&after='+d[0].ms:''}`;
-      const j=await (await fetch(url)).json();
-      if(j.code!=='0')throw new Error(j.msg);
-      if(!j.data.length)break;
-      d=j.data.map(x=>({ms:x[0],open:+x[1],high:+x[2],low:+x[3],close:+x[4],vol:+x[5],done:x[8]==='1'})).reverse().concat(d);
-      fails=0;await new Promise(r=>setTimeout(r,150));
-    }catch(e){if(++fails>5)throw e;await new Promise(r=>setTimeout(r,2000))}
-  }
-  return d.filter(x=>x.done);
-}
-function autoTrades(d,strategy,from){
-  const ind=indicators(d),list=[];
-  for(let i=60;i<d.length-1;i++){
-    if(+d[i].ms<from)continue;
-    const x=strategy(d,ind,i);
-    if(!x.s)continue;
-    const entry=d[i+1].open,risk=x.s*(entry-x.sl),target=x.target||entry+x.s*2*risk;
-    if(risk<=0||x.s*(target-entry)<=0)continue;
-    let r=null,j=i+1;
-    for(;j<d.length;j++){
-      const b=d[j];
-      if(x.s>0?b.low<=x.sl:b.high>=x.sl){r=-1-COST*entry/risk;break}
-      if(x.s>0?b.high>=target:b.low<=target){r=x.s*(target-entry)/risk-COST*entry/risk;break}
-    }
-    list.push(r);
-    if(r===null)break;
-    i=j;
-  }
-  return list;
-}
-const summary=a=>{
-  const done=a.filter(r=>r!==null),net=done.reduce((p,r)=>p+r,0),wins=done.filter(r=>r>0).length;
-  return `${done.length} trades, ${wins} wins, ${done.length-wins} losses`+(done.length?`. With $5 risk per trade: ${net<0?'-':'+'}$${Math.abs(net*5).toFixed(0)}`:'')+(a.length>done.length?', 1 still open':'');
-};
-el('auto').onclick=async()=>{
-  const out=el('autoOut'),btn=el('auto');
-  btn.disabled=true;
-  const month=Date.now()-180*864e5,totals={past:[],fresh:[],pastF:[],freshF:[]};
-  let text='';
+async function loadCoins(){
   try{
-    for(const [bar,strategy,name,warm] of [['15m',ict,'15m scalp',4*864e5],['1H',breakout,'1h breakout',15*864e5]])
-      for(const coin of ['BTC','ETH','SOL']){
-        out.textContent=text+`Testing ${coin} ${name}…`;
-        const h=await higher(coin+'-USDT-SWAP',Math.min(month,TEST_START)),len=bar==='15m'?9e5:36e5;
-        const filtered=(d,ind,i)=>{const x=strategy(d,ind,i);return x.s&&!agrees(h,+d[i].ms+len,x.s)?{}:x};
-        out.textContent=text+`Testing ${coin} ${name}…`;
-        const d=await candles(coin+'-USDT-SWAP',bar,Math.min(month,TEST_START)-warm);
-        const past=autoTrades(d,strategy,month),fresh=autoTrades(d,strategy,TEST_START);
-        totals.past.push(...past);totals.fresh.push(...fresh);
-        const pastF=autoTrades(d,filtered,month),freshF=autoTrades(d,filtered,TEST_START);
-        totals.pastF.push(...pastF);totals.freshF.push(...freshF);
-        text+=`${coin} ${name}\n  Without timeframe filter: ${summary(past)}\n  With 1h+4h+1D filter: ${summary(pastF)}\n`;
-      }
-    out.textContent=text+`\nTOTAL last 180 days\n  Without filter: ${summary(totals.past)}\n  With filter: ${summary(totals.pastF)}\nTOTAL new test (since 27 Dec 2026)\n  Without filter: ${summary(totals.fresh)}\n  With filter: ${summary(totals.freshF)}`;
-  }catch(e){out.textContent=text+'Could not finish: '+e.message+'. Tap again.'}
-  btn.disabled=false;
-};
-let model=null;
-try{model=JSON.parse(localStorage.getItem('ctaModel'))}catch(e){}
-// what the learner knows about a signal: chart numbers only
-function features(d,i,x,long){
-  const s=x.s,a=x.atr,vol=d.slice(i-20,i).reduce((p,c)=>p+c.vol,0)/20||1,cap=v=>Math.max(-10,Math.min(10,v));
-  return[cap(s*(d[i].close-long[i])/a),cap(d[i].vol/vol),cap(Math.abs(d[i].close-x.sl)/a),
-    COST*d[i].close/Math.abs(d[i].close-x.sl),cap(s*(d[i].close-x.level)/a),cap(s*(d[i].close-d[i-24].close)/a),s];
+    const j=await (await fetch('https://www.okx.com/api/v5/public/instruments?instType=SWAP')).json();
+    const ids=j.data.filter(x=>x.instId.endsWith('-USDT-SWAP')&&x.state==='live').map(x=>x.instId).sort(),sel=el('sym'),now=sel.value;
+    if(!ids.length)throw new Error('empty');
+    sel.innerHTML=ids.map(i=>`<option>${i}</option>`).join('');sel.value=ids.includes(now)?now:ids[0];
+  }catch(e){setTimeout(loadCoins,5000)}
 }
-const longEma=d=>{let e=d[0].close;return d.map(c=>e+=(c.close-e)*2/201)};
-const chance=(m,f)=>1/(1+Math.exp(-f.reduce((p,v,k)=>p+m.w[k+1]*(v-m.mean[k])/m.sd[k],m.w[0])));
-const good=(p,fee)=>p*2-(1-p)-fee>0;     // expected R with a 2R target
-function opinion(d,ind,sig){
-  if(!model||isSimple()||el('tf').value!=='1H')return'';
-  const p=chance(model,features(d,sig.i,sig,longEma(d))),fee=COST*sig.entry/sig.risk;
-  return`\nLearner: ${Math.round(100*p)}% chance of 2R, ${model.useful?(good(p,fee)?'TAKE (practice only)':'SKIP'):'but it has NOT proved itself. Do not trade.'}`;
-}
-function train(rows){
-  rows.sort((a,b)=>a.t-b.t);
-  const cut=Math.floor(rows.length*0.7),tr=rows.slice(0,cut),te=rows.slice(cut).filter(r=>r.t>tr[tr.length-1].t);
-  const n=tr[0].f.length,mean=[],sd=[];
-  for(let k=0;k<n;k++){
-    mean[k]=tr.reduce((p,r)=>p+r.f[k],0)/tr.length;
-    sd[k]=Math.sqrt(tr.reduce((p,r)=>p+(r.f[k]-mean[k])**2,0)/tr.length)||1;
-  }
-  const m={w:Array(n+1).fill(0),mean,sd};
-  for(let step=0;step<600;step++){
-    const g=Array(n+1).fill(0);
-    for(const r of tr){
-      const err=chance(m,r.f)-(r.win?1:0);
-      g[0]+=err;r.f.forEach((v,k)=>g[k+1]+=err*(v-mean[k])/sd[k]);
-    }
-    m.w=m.w.map((w,k)=>w-0.1*(g[k]/tr.length+(k?0.02*w:0)));
-  }
-  const taken=te.filter(r=>good(chance(m,r.f),r.fee)),net=a=>a.reduce((p,r)=>p+r.r,0);
-  Object.assign(m,{day:new Date().toDateString(),lessons:tr.length,exam:te.length,all:net(te),taken:taken.length,takenR:net(taken)});
-  m.useful=m.taken>=30&&m.takenR>0;
-  return m;
-}
-function showModel(){
-  const m=model;
-  el('learnOut').textContent=`Learned from ${m.lessons} old trades (${m.day}).
-Exam on ${m.exam} newer trades it had not seen:
-  Taking every signal: ${m.all.toFixed(1)}R
-  Only the ones it picked: ${m.takenR.toFixed(1)}R (${m.taken} trades)
-${m.useful?'It helped in this exam. Still practice only.':'NOT proven yet. Do not trade on it.'}`;
-}
-async function learn(){
-  if(model){showModel();if(model.day===new Date().toDateString())return}
-  const coins=['BTC','ETH','SOL','XRP','DOGE','BNB','ADA','LINK'],rows=[];
-  try{
-    for(let c=0;c<coins.length;c++){
-      if(!model)el('learnOut').textContent=`Learning… coin ${c+1} of ${coins.length}. Keep the app open.`;
-      const d=await candles(coins[c]+'-USDT-SWAP','1H',Date.now()-365*864e5),ind=indicators(d),long=longEma(d);
-      for(let i=200;i<d.length-1;i++){
-        const x=breakout(d,ind,i);
-        if(!x.s)continue;
-        const entry=d[i+1].open,risk=x.s*(entry-x.sl),target=entry+x.s*2*risk;
-        if(risk<=0)continue;
-        for(let j=i+1;j<d.length;j++){
-          const b=d[j],stop=x.s>0?b.low<=x.sl:b.high>=x.sl,hit=x.s>0?b.high>=target:b.low<=target;
-          if(!stop&&!hit)continue;
-          const fee=COST*entry/risk;
-          rows.push({t:+d[i].ms,f:features(d,i,x,long),win:!stop,fee,r:(stop?-1:2)-fee});
-          i=j;break;
-        }
-      }
-      await new Promise(r=>setTimeout(r,0));
-    }
-    if(rows.length<100)throw new Error('not enough trades');
-    model=train(rows);
-    try{localStorage.setItem('ctaModel',JSON.stringify(model))}catch(e){}
-    showModel();if(data.length)draw();
-  }catch(e){if(!model)el('learnOut').textContent='Learning stopped ('+e.message+'). It will try again next time you open the app.'}
-}
-setTimeout(()=>{if(!isSimple())learn()},8000);
-el('simple').onchange=()=>{
-  document.body.classList.toggle('simple',isSimple());
-  if(!isSimple())learn();
-  clearHist();if(data.length)draw();
-};
-el('zt').onclick=async()=>{
-  const out=el('ztOut'),btn=el('zt'),half=180*864e5,now=Date.now();
-  const periods=[['Older 6 months',now-2*half,now-half],['Last 6 months',now-half,now]];
-  const tot={};
-  btn.disabled=true;
-  try{
-    for(const coin of ['BTC','ETH','SOL','XRP','BNB']){
-      out.textContent=`Testing ${coin}… keep the app open (several minutes).`;
-      const sym=coin+'-USDT-SWAP',d=await candles(sym,'1H',now-2*half-15*864e5),h=await higher(sym,now-2*half);
-      for(const [name,st] of [['Zone bounce',bounce],['Breakout',breakout]])
-        for(const [pn,from,to] of periods)for(const filter of [false,true]){
-          const run1=(dd,ind,i)=>{
-            if(+dd[i].ms>=to)return{};
-            const x=st(dd,ind,i);
-            return x.s&&filter&&!agrees(h,+dd[i].ms+36e5,x.s)?{}:x;
-          };
-          (tot[`${name}|${pn}|${filter}`]||=[]).push(...autoTrades(d,run1,from));
-        }
-    }
-    const line=a=>{
-      const done=a.filter(r=>r!==null),net=done.reduce((p,r)=>p+r,0);
-      return done.length?`${done.length} trades, ${Math.round(100*done.filter(r=>r>0).length/done.length)}% wins, average ${(net/done.length).toFixed(2)}R, $5 risk: ${net<0?'-':'+'}$${Math.abs(net*5).toFixed(0)}`:'no trades';
-    };
-    let text='';
-    for(const name of ['Zone bounce','Breakout']){
-      text+=name.toUpperCase()+'\n';
-      for(const [pn] of periods)text+=`${pn}\n  no filter: ${line(tot[`${name}|${pn}|false`])}\n  with 1h/4h/1D: ${line(tot[`${name}|${pn}|true`])}\n`;
-      const pass=periods.every(([pn])=>tot[`${name}|${pn}|true`].filter(r=>r!==null).reduce((p,r)=>p+r,0)>0);
-      text+=pass?'Filtered: positive in BOTH periods. Practice it next, not real money yet.\n\n':'Filtered: NOT positive in both periods. Do not trade it.\n\n';
-    }
-    out.textContent=text;
-  }catch(e){out.textContent='Could not finish: '+e.message+'. Tap again.'}
-  btn.disabled=false;
-};
-start();
-loadCoins();
+el('sym').onchange=el('tf').onchange=start;
+el('showZ').onchange=el('showP').onchange=()=>data.length&&draw();
+calc();showJournal();start();loadCoins();
 </script></body></html>
