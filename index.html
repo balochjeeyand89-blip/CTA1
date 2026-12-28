@@ -215,13 +215,17 @@ async function loadCoins(){
 el('sym').onchange=el('tf').onchange=start;
 // ---- breakout assistant: always uses closed 4h candles ----
 function extras(d){
-  let atr=d[0].high-d[0].low,ema=d[0].close,up=0,dn=0;
+  let atr=d[0].high-d[0].low,ema=d[0].close,up=0,dn=0,e12=d[0].close,e26=e12,sg=0,pd=0,md=0,adx=0;
   return d.map((c,i)=>{
     const p=i?d[i-1].close:c.close,m=c.close-p;
     atr+=(Math.max(c.high-c.low,Math.abs(c.high-p),Math.abs(c.low-p))-atr)/14;
     ema+=(c.close-ema)*2/121;                       // about a 20 day average
     up+=(Math.max(m,0)-up)/14;dn+=(Math.max(-m,0)-dn)/14;
-    return{atr,ema,rsi:up+dn?100*up/(up+dn):50};
+    e12+=(c.close-e12)*2/13;e26+=(c.close-e26)*2/27;const macd=e12-e26;sg+=(macd-sg)*2/10;
+    const a=i?c.high-d[i-1].high:0,b=i?d[i-1].low-c.low:0;
+    pd+=((a>b&&a>0?a:0)-pd)/14;md+=((b>a&&b>0?b:0)-md)/14;
+    adx+=((pd+md?100*Math.abs(pd-md)/(pd+md):0)-adx)/14;
+    return{atr,ema,rsi:up+dn?100*up/(up+dn):50,hist:macd-sg,adx};
   });
 }
 // zones: swing points of the last 120 candles that were touched at least twice
@@ -252,7 +256,7 @@ function judge(d,ex,i){
   if(s*(c-x.ema)<=0)why.push('against the bigger trend');
   const stop=z-s*0.5*x.atr,risk=s*(c-stop);
   if(risk>3*x.atr)why.push('price already ran too far');
-  return{...e,why,entry:c,stop,tp:[1,2,3].map(r=>c+s*r*risk),rsi:x.rsi};
+  return{...e,why,entry:c,stop,tp:[1,2,3].map(r=>c+s*r*risk),rsi:x.rsi,macd:s*x.hist>0,adx:x.adx};
 }
 function analyse(d){
   const ex=extras(d),n=d.length-1,x=ex[n],c=d[n].close,f=v=>+v.toPrecision(6);
@@ -262,7 +266,8 @@ function analyse(d){
   if(j&&!j.fake&&!j.why.length)return{...base,...j,stage:'ENTRY',text:`ENTRY ${side(j.s)}: confirmed ${word(j.s)} ${f(j.z)}
 Entry ${f(j.entry)}  Stop ${f(j.stop)}
 TP1 ${f(j.tp[0])}  TP2 ${f(j.tp[1])}  TP3 ${f(j.tp[2])}
-Volume, RSI ${Math.round(j.rsi)} and trend agree. Valid until the next 4h close.`};
+Volume, RSI ${Math.round(j.rsi)} and trend agree. MACD ${j.macd?'agrees':'does NOT agree'}. Trend strength ${j.adx>20?'strong':'weak'} (ADX ${Math.round(j.adx)}).
+Valid until the next 4h close.`};
   const now=breakAt(d,ex,n);
   if(now)return{...base,...now,stage:'CONFIRM',text:`WAIT FOR CONFIRMATION: broke ${word(now.s)} ${f(now.z)}
 If the next 4h candle also closes ${word(now.s)} ${f(now.z)}, it is confirmed. Do not enter yet.`};
@@ -329,7 +334,7 @@ el('bt').onclick=async()=>{
         const tp=entry+j.s*2*risk;
         for(let q=i+1;q<d.length;q++){
           const c=d[q],lost=j.s>0?c.low<=j.stop:c.high>=j.stop,won=j.s>0?c.high>=tp:c.low<=tp;
-          if(lost||won){row.r=(lost?-1:2)-COST*entry/risk;free=q;break}
+          if(lost||won){row.r=(lost?-1:2)-COST*entry/risk;row.m=j.macd;row.a=j.adx>20;free=q;break}
         }
       }
     }
@@ -344,7 +349,14 @@ el('bt').onclick=async()=>{
     }
     ruleMark=pass?'[passed test]':'[FAILED test, practice only]';
     try{localStorage.setItem('ctaBreak',ruleMark)}catch(e){}
-    out.textContent=text+(pass?'PASSED':'FAILED: do not trade it.');watch();
+    text+='\nDoes adding an indicator help? (average per trade: older / newer)\n';
+    const avg=(a,f)=>{const t=a.filter(x=>x.r!==null&&f(x));return{n:t.length,v:t.length?t.reduce((p,x)=>p+x.r,0)/t.length:0}};
+    const A=rows.slice(0,half),B=rows.slice(half),all=()=>true;
+    for(const [name,f] of [['Current rule',all],['+ MACD',x=>x.m],['+ ADX',x=>x.a],['+ both',x=>x.m&&x.a]]){
+      const p=avg(A,f),q=avg(B,f),good=p.v>0&&q.v>0&&p.v>avg(A,all).v&&q.v>avg(B,all).v;
+      text+=`${name}: ${p.v.toFixed(3)}R (${p.n}) / ${q.v.toFixed(3)}R (${q.n})${good?' HELPS':''}\n`;
+    }
+    out.textContent=text+(pass?'\nBase rule PASSED':'\nBase rule FAILED: do not trade it.');watch();
   }catch(e){out.textContent='Could not finish: '+e.message+'. Tap again.'}
   btn.disabled=false;
 };
