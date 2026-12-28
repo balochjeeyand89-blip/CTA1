@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S/R swing test</title>
+<style>
+body{margin:0;padding:14px;background:#101b24;color:#e6edf2;font:15px/1.6 system-ui,sans-serif}
+button{background:#1f7a55;color:#fff;border:0;border-radius:6px;padding:10px 16px;font-size:16px}
+#out{white-space:pre-line;margin-top:12px}
+</style></head><body>
+<h3>Support / resistance swing test</h3>
+<p>Zones from daily and 4h. Price sweeps a zone, 15m confirms, then the stop trails behind 4h swings. 12 months, BTC, ETH, SOL, XRP, BNB. Takes several minutes: keep this page open.</p>
+<button id="go">Run test</button><div id="out"></div>
+<script>
+const COST=0.0014, H4=144e5, DAY=864e5, M15=9e5;
+async function candles(sym,bar,from,tell){
+  let d=[],fails=0;
+  while(!d.length||d[0].ms>from){
+    try{
+      const url=`https://www.okx.com/api/v5/market/${d.length?'history-candles':'candles'}?instId=${sym}&bar=${bar}&limit=300${d.length?'&after='+d[0].ms:''}`;
+      const j=await (await fetch(url)).json();
+      if(j.code!=='0')throw new Error(j.msg);
+      if(!j.data.length)break;
+      d=j.data.filter(x=>x[8]==='1').map(x=>({ms:+x[0],open:+x[1],high:+x[2],low:+x[3],close:+x[4]})).reverse().concat(d);
+      fails=0;if(tell)tell(d[0].ms);
+      await new Promise(r=>setTimeout(r,120));
+    }catch(e){if(++fails>6)throw e;await new Promise(r=>setTimeout(r,2000))}
+  }
+  return d;
+}
+// a swing is only known after 3 more candles have closed
+function swings(d,len){
+  const out=[];
+  for(let j=3;j<d.length-3;j++)for(const [k,h] of [['high',1],['low',-1]]){
+    let ok=true;
+    for(let q=1;q<=3;q++)if(h*(d[j][k]-d[j-q][k])<=0||h*(d[j][k]-d[j+q][k])<0){ok=false;break}
+    if(ok)out.push({v:d[j][k],h,at:d[j].ms,known:d[j+3].ms+len});
+  }
+  return out;
+}
+function zones(points,atr){
+  const p=points.map(x=>x.v).sort((a,b)=>a-b),out=[];let g=[];
+  const flush=()=>{if(g.length>1)out.push(g.reduce((a,v)=>a+v,0)/g.length)};
+  for(const v of p){if(g.length&&v-g[0]>0.5*atr){flush();g=[]}g.push(v)}
+  flush();return out;
+}
+function run(m,h4,day,start){
+  let a=h4[0].high-h4[0].low;
+  const atrs=h4.map((c,i)=>{const p=i?h4[i-1].close:c.close;return a+=(Math.max(c.high-c.low,Math.abs(c.high-p),Math.abs(c.low-p))-a)/14});
+  const s4=swings(h4,H4),sd=swings(day,DAY),trades=[];
+  let k=-1,zs=[],atr=0,pos=null,pending=null;
+  for(let i=8;i<m.length;i++){
+    const c=m[i];let changed=false;
+    while(k+1<h4.length&&h4[k+1].ms+H4<=c.ms){k++;changed=true}
+    if(k<30)continue;
+    if(changed){
+      atr=atrs[k];
+      const now=h4[k].ms+H4;
+      zs=zones([...s4.filter(x=>x.known<=now&&x.at>=now-120*H4),...sd.filter(x=>x.known<=now&&x.at>=now-120*DAY)],atr);
+    }
+    if(pending){
+      const {s,stop,z}=pending,risk=s*(c.open-stop);pending=null;
+      if(risk>=0.3*atr&&risk<=2*atr&&COST*c.open/risk<=0.25)pos={s,entry:c.open,stop,risk,t:c.ms,z};
+    }
+    if(pos){
+      const {s}=pos;
+      if(s>0?c.low<=pos.stop:c.high>=pos.stop){
+        const exit=s>0?Math.min(c.open,pos.stop):Math.max(c.open,pos.stop);
+        trades.push({t:pos.t,s,r:s*(exit-pos.entry)/pos.risk-COST*pos.entry/pos.risk});pos=null;
+      }else if(changed){
+        const last=s4.filter(x=>x.known<=c.ms&&x.h===-s&&x.at>=pos.t-10*H4).pop();
+        if(last){const n=last.v-s*0.25*atr;if(s*(n-pos.stop)>0&&s*(c.close-n)>0)pos.stop=n}
+      }
+      continue;
+    }
+    if(c.ms<start)continue;
+    find:for(const z of zs)for(const s of [1,-1]){
+      if(s*(h4[k].close-z)<=0||s*(c.close-z)<=0)continue;      // came from the right side and is back
+      let e=i-7;
+      for(let q=i-6;q<=i;q++)if(s>0?m[q].low<m[e].low:m[q].high>m[e].high)e=q;
+      const tip=s>0?m[e].low:m[e].high,depth=s*(z-tip);
+      if(e===i||depth<=0||depth>atr)continue;                   // no sweep, or a real breakdown
+      const trigger=s>0?m[e].high:m[e].low;
+      if(s*(c.close-trigger)<=0||s*(m[i-1].close-trigger)>0)continue;
+      pending={s,stop:tip-s*0.25*atr,z};break find;
+    }
+  }
+  return trades;
+}
+function line(a){
+  if(!a.length)return 'no trades';
+  let e=0,peak=0,dd=0;
+  for(const t of a){e+=t.r;peak=Math.max(peak,e);dd=Math.max(dd,peak-e)}
+  return `${a.length} trades, ${Math.round(100*a.filter(t=>t.r>0).length/a.length)}% wins, total ${e.toFixed(1)}R, average ${(e/a.length).toFixed(2)}R, worst fall ${dd.toFixed(1)}R`;
+}
+document.getElementById('go').onclick=async()=>{
+  const out=document.getElementById('out'),btn=document.getElementById('go');
+  const now=Date.now(),start=now-360*DAY,mid=now-180*DAY,all=[];let text='';
+  btn.disabled=true;
+  try{
+    for(const coin of ['BTC','ETH','SOL','XRP','BNB']){
+      const sym=coin+'-USDT-SWAP';
+      const day=await candles(sym,'1Dutc',start-150*DAY),h4=await candles(sym,'4H',start-40*DAY);
+      const m=await candles(sym,'15m',start,first=>out.textContent=text+`${coin}: downloading ${Math.min(100,Math.round(100*(now-first)/(360*DAY)))}%`);
+      const t=run(m,h4,day,start);all.push(...t);
+      text+=`${coin}: ${line(t)}\n`;
+    }
+    all.sort((a,b)=>a.t-b.t);
+    const old=all.filter(t=>t.t<mid),recent=all.filter(t=>t.t>=mid),sum=a=>a.reduce((p,t)=>p+t.r,0);
+    const pass=sum(old)>0&&sum(recent)>0&&all.length>=100;
+    out.textContent=text+`
+Older 6 months: ${line(old)}
+Last 6 months: ${line(recent)}
+LONG: ${line(all.filter(t=>t.s>0))}
+SHORT: ${line(all.filter(t=>t.s<0))}
+
+${pass?'PASSED: positive in both periods. Next step is practice, not real money.':'FAILED: do not trade this rule.'}
+Fees 0.14% included, funding not. No leverage assumed.`;
+  }catch(e){out.textContent=text+'Could not finish: '+e.message+'. Tap Run test again.'}
+  btn.disabled=false;
+};
+</script></body></html>
