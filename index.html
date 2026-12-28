@@ -2,6 +2,9 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CTA</title>
+<meta name="theme-color" content="#101b24">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <style>
 body{margin:0;background:#101b24;color:#e6edf2;font:15px system-ui,sans-serif}
@@ -15,7 +18,9 @@ select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-r
 .card label{display:inline-block;margin:0 6px 6px 0}.card button{margin:4px 4px 0 0}
 .card .row{border-top:1px solid #1b2b38;padding:6px 0}
 body.simple .adv{display:none}
+header{display:flex;align-items:center;gap:10px;padding:10px;border-bottom:1px solid #35505f}header b{font-size:18px}header small,footer{color:#9db3c1}footer{padding:14px;text-align:center;font-size:13px;line-height:1.6}
 </style></head><body>
+<header><img src="icon-192.png" alt="" width="34" height="34" style="border-radius:8px"><div><b>CTA</b><br><small>Chart Trading Assistant</small></div></header>
 <div class="bar"><input id="find" placeholder="Search coin (e.g. BTC)" autocomplete="off" style="width:100%;background:#1b2b38;color:inherit;border:1px solid #35505f;border-radius:6px;padding:9px;font-size:15px"><div id="hits" style="width:100%"></div><select id="sym"><option>BTC-USDT-SWAP</option><option>ETH-USDT-SWAP</option><option>SOL-USDT-SWAP</option></select>
 <select id="tf"><option value="4H" selected>4h swing</option><option value="1Dutc">Daily swing</option><option value="1H">1h (view)</option><option value="15m">15m (view)</option><option value="5m">5m (view)</option></select></div>
 <div id="status">Loading…</div><div id="chart"></div>
@@ -28,6 +33,7 @@ body.simple .adv{display:none}
 <button id="cUse">Use signal</button><button id="jAdd">Save to journal</button><div id="cOut"></div></div>
 <div class="card"><b>Practice journal</b><div id="jSum"></div><div id="jList"></div></div>
 <details class="card"><summary>Strategy test</summary><button id="tt">Run tests</button><div id="ttOut" style="white-space:pre-line"></div></details>
+<footer>Market data: OKX. Signals are for practice and are not financial advice.<br>Past test results do not guarantee profit.</footer>
 <script>
 const el=id=>document.getElementById(id);
 const status=(t,bad)=>{el('status').textContent=t;el('status').className=bad?'bad':''};
@@ -169,6 +175,7 @@ function calc(){
 }
 ['cRisk','cEntry','cStop','cTp'].forEach(i=>el(i).oninput=calc);
 el('cUse').onclick=()=>{
+  if(!el('setup').textContent.startsWith('NEW BUY')){el('cOut').textContent='No NEW BUY on this chart. Do not enter late.';return}
   const v=k=>(el('setup').textContent.match(new RegExp('^'+k+' ([0-9.]+)','m'))||[])[1];
   if(!v('Entry')){el('cOut').textContent='No LONG or SHORT signal right now. Type your own numbers.';return}
   el('cEntry').value=v('Entry');el('cStop').value=v('Stop');el('cTp').value=v('TP')||v('TP1')||'';calc();
@@ -212,7 +219,7 @@ async function loadCoins(){
 el('sym').onchange=el('tf').onchange=start;
 const last={};
 let coins=['BTC','ETH','SOL','XRP','BNB'].map(c=>c+'-USDT-SWAP'),audio;
-try{const v=JSON.parse(localStorage.getItem('ctaCoins'));if(v&&v.length===5)coins=v}catch(e){}
+try{const v=JSON.parse(localStorage.getItem('ctaCoins'));if(v&&v.length===5&&new Set(v).size===5)coins=v}catch(e){}
 function beep(){
   try{navigator.vibrate&&navigator.vibrate(400);const o=audio.createOscillator();o.connect(audio.destination);o.frequency.value=880;o.start();o.stop(audio.currentTime+0.4)}catch(e){}
 }
@@ -221,8 +228,8 @@ const names=['BTC','ETH','SOL','XRP','BNB'];
 function buildList(ids){
   el('wl').innerHTML=coins.map((c,k)=>`<div class="row"><select id="w${k}">${[...new Set([c,...ids])].map(i=>`<option${i===c?' selected':''}>${i}</option>`).join('')}</select> <button id="v${k}">Chart</button> <button id="p${k}">Put chart coin here</button><div id="r${k}" style="white-space:pre-line">Checking…</div></div>`).join('');
   coins.forEach((c,k)=>{
-    el('w'+k).onchange=()=>{coins[k]=el('w'+k).value;try{localStorage.setItem('ctaCoins',JSON.stringify(coins))}catch(e){}el('r'+k).textContent='Checking…';watch()};
-    el('p'+k).onclick=()=>{coins[k]=el('sym').value;try{localStorage.setItem('ctaCoins',JSON.stringify(coins))}catch(e){}buildList([...el('sym').options].map(o=>o.value));watch()};
+    el('w'+k).onchange=()=>{if(coins.includes(el('w'+k).value)){el('w'+k).value=coins[k];el('r'+k).textContent='That coin is already in your list.';return}coins[k]=el('w'+k).value;try{localStorage.setItem('ctaCoins',JSON.stringify(coins))}catch(e){}el('r'+k).textContent='Checking…';watch()};
+    el('p'+k).onclick=()=>{if(coins.includes(el('sym').value)){el('r'+k).textContent='That coin is already in your list.';return}coins[k]=el('sym').value;try{localStorage.setItem('ctaCoins',JSON.stringify(coins))}catch(e){}buildList([...el('sym').options].map(o=>o.value));watch()};
     el('v'+k).onclick=()=>{const sym=coins[k];if(![...el('sym').options].some(o=>o.value===sym))el('sym').add(new Option(sym,sym));el('sym').value=sym;start();scrollTo(0,0)};
   });
 }
@@ -258,5 +265,6 @@ el('find').oninput=()=>{
   for(const sym of found){const b=document.createElement('button');b.textContent=sym.split('-')[0];b.style.margin='0 6px 6px 0';b.onclick=()=>openCoin(sym);box.appendChild(b)}
 };
 buildList(names.map(c=>c+'-USDT-SWAP'));watch();setInterval(watch,60000);
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 calc();showJournal();start();loadCoins().then(()=>buildList([...el('sym').options].map(o=>o.value))).then(watch);
 </script></body></html>
