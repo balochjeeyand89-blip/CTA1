@@ -17,9 +17,11 @@ select,button{background:#1b2b38;color:inherit;border:1px solid #35505f;border-r
 body.simple .adv{display:none}
 </style></head><body>
 <div class="bar"><select id="sym"><option>BTC-USDT-SWAP</option><option>ETH-USDT-SWAP</option><option>SOL-USDT-SWAP</option></select>
-<select id="tf"><option value="4H" selected>4h swing</option><option value="1Dutc">Daily swing</option></select></div>
+<select id="tf"><option value="4H" selected>4h swing</option><option value="1Dutc">Daily swing</option><option value="1H">1h (view)</option><option value="15m">15m (view)</option><option value="5m">5m (view)</option></select></div>
 <div id="status">Loading…</div><div id="chart"></div>
 <div id="setup"></div>
+<div class="card"><b>My 5 coins (4h breakout assistant)</b> <label><input type="checkbox" id="snd"> Sound alert</label><div id="wl"></div>
+<button id="bt">Test breakout rule</button><div id="btOut" style="white-space:pre-line"></div></div>
 <div class="card"><b>Position size calculator</b><br>
 <label>Risk $<br><input id="cRisk" inputmode="decimal" value="5"></label><label>Entry<br><input id="cEntry" inputmode="decimal"></label>
 <label>Stop<br><input id="cStop" inputmode="decimal"></label><label>Target<br><input id="cTp" inputmode="decimal"></label><br>
@@ -33,7 +35,7 @@ const chart=LightweightCharts.createChart(el('chart'),{autoSize:true,layout:{bac
 grid:{vertLines:{color:'#1b2b38'},horzLines:{color:'#1b2b38'}},timeScale:{timeVisible:true}});
 const series=chart.addCandlestickSeries(),off=-new Date().getTimezoneOffset()*60,COST=0.0014;
 const trail=chart.addLineSeries({color:'#ff5d5d',lineWidth:2,lineType:1,title:'SL',lastValueVisible:true,priceLineVisible:false,crosshairMarkerVisible:false});
-let data=[],run=0,timer,other='';
+let lines=[],data=[],run=0,timer,other='';
 async function get(limit,bar=el('tf').value){
   const c=new AbortController(),t=setTimeout(()=>c.abort(),20000);
   try{
@@ -63,6 +65,8 @@ let passed={};
 try{passed=JSON.parse(localStorage.getItem('ctaTests'))||{}}catch(e){}
 const mark=k=>k in passed?(passed[k]?'[passed test]':'[FAILED test, do not trade]'):'[not tested]';
 function draw(){
+  levelLines();
+  if(!['4H','1Dutc'].includes(el('tf').value)){series.setMarkers([]);trail.setData([]);el('setup').textContent='View only. Signals come from 4h and Daily.';return}
   const d=data.filter(x=>x.done);if(d.length<130)return status('Not enough history for this coin',true);
   const {pos,sl}=trendRun(d),marks=[],f=v=>+v.toPrecision(6);
   for(let i=121;i<d.length;i++){
@@ -166,6 +170,8 @@ function calc(){
 }
 ['cRisk','cEntry','cStop','cTp'].forEach(i=>el(i).oninput=calc);
 el('cUse').onclick=()=>{
+  const p=plans[el('sym').value];
+  if(p&&p.stage==='ENTRY'){el('cEntry').value=+p.entry.toPrecision(6);el('cStop').value=+p.stop.toPrecision(6);el('cTp').value=+p.tp[1].toPrecision(6);calc();return}
   const v=k=>(el('setup').textContent.match(new RegExp('^'+k+' ([0-9.]+)','m'))||[])[1];
   if(!v('Entry')){el('cOut').textContent='No LONG or SHORT signal right now. Type your own numbers.';return}
   el('cEntry').value=v('Entry');el('cStop').value=v('Stop');el('cTp').value=v('TP')||v('TP1')||'';calc();
@@ -207,5 +213,141 @@ async function loadCoins(){
   }catch(e){setTimeout(loadCoins,5000)}
 }
 el('sym').onchange=el('tf').onchange=start;
-calc();showJournal();start();loadCoins();
+// ---- breakout assistant: always uses closed 4h candles ----
+function extras(d){
+  let atr=d[0].high-d[0].low,ema=d[0].close,up=0,dn=0;
+  return d.map((c,i)=>{
+    const p=i?d[i-1].close:c.close,m=c.close-p;
+    atr+=(Math.max(c.high-c.low,Math.abs(c.high-p),Math.abs(c.low-p))-atr)/14;
+    ema+=(c.close-ema)*2/121;                       // about a 20 day average
+    up+=(Math.max(m,0)-up)/14;dn+=(Math.max(-m,0)-dn)/14;
+    return{atr,ema,rsi:up+dn?100*up/(up+dn):50};
+  });
+}
+// zones: swing points of the last 120 candles that were touched at least twice
+function zonesAt(d,i,atr){
+  const p=[];
+  for(let j=Math.max(3,i-120);j<=i-3;j++)for(const [k,h] of [['high',1],['low',-1]]){
+    let ok=true;for(let q=1;q<=3;q++)if(h*(d[j][k]-d[j-q][k])<=0||h*(d[j][k]-d[j+q][k])<0){ok=false;break}
+    if(ok)p.push(d[j][k]);
+  }
+  p.sort((a,b)=>a-b);
+  const out=[];let g=[];const flush=()=>{if(g.length>1)out.push(g.reduce((a,v)=>a+v,0)/g.length)};
+  for(const v of p){if(g.length&&v-g[0]>0.5*atr){flush();g=[]}g.push(v)}
+  flush();return out;
+}
+function breakAt(d,ex,b){
+  for(const z of zonesAt(d,b-1,ex[b-1].atr))for(const s of [1,-1])
+    if(s*(d[b].close-z)>0&&s*(d[b-1].close-z)<=0)return{z,s};
+  return null;
+}
+// breakout on candle i-1, confirmation on candle i
+function judge(d,ex,i){
+  const e=breakAt(d,ex,i-1);if(!e)return null;
+  const {z,s}=e,x=ex[i],c=d[i].close;
+  if(s*(c-z)<=0)return{...e,fake:true};
+  const vols=d.slice(i-21,i-1).map(v=>v.vol).sort((a,b)=>a-b),why=[];
+  if(d[i-1].vol<=vols[10])why.push('volume is weak');
+  if(s>0?!(x.rsi>50&&x.rsi<75):!(x.rsi<50&&x.rsi>25))why.push('RSI '+Math.round(x.rsi)+' does not agree');
+  if(s*(c-x.ema)<=0)why.push('against the bigger trend');
+  const stop=z-s*0.5*x.atr,risk=s*(c-stop);
+  if(risk>3*x.atr)why.push('price already ran too far');
+  return{...e,why,entry:c,stop,tp:[1,2,3].map(r=>c+s*r*risk),rsi:x.rsi};
+}
+function analyse(d){
+  const ex=extras(d),n=d.length-1,x=ex[n],c=d[n].close,f=v=>+v.toPrecision(6);
+  const zs=zonesAt(d,n,x.atr),above=zs.filter(z=>z>c).sort((a,b)=>a-b)[0],below=zs.filter(z=>z<=c).sort((a,b)=>b-a)[0];
+  const base={above,below},side=s=>s>0?'LONG':'SHORT',word=s=>s>0?'ABOVE':'BELOW';
+  const j=judge(d,ex,n);
+  if(j&&!j.fake&&!j.why.length)return{...base,...j,stage:'ENTRY',text:`ENTRY ${side(j.s)}: confirmed ${word(j.s)} ${f(j.z)}
+Entry ${f(j.entry)}  Stop ${f(j.stop)}
+TP1 ${f(j.tp[0])}  TP2 ${f(j.tp[1])}  TP3 ${f(j.tp[2])}
+Volume, RSI ${Math.round(j.rsi)} and trend agree. Valid until the next 4h close.`};
+  const now=breakAt(d,ex,n);
+  if(now)return{...base,...now,stage:'CONFIRM',text:`WAIT FOR CONFIRMATION: broke ${word(now.s)} ${f(now.z)}
+If the next 4h candle also closes ${word(now.s)} ${f(now.z)}, it is confirmed. Do not enter yet.`};
+  if(j&&j.fake)return{...base,stage:'FAKE',text:`FAKE BREAKOUT at ${f(j.z)}: price closed back. Wait.`};
+  if(j)return{...base,stage:'WAIT',text:`WAIT: confirmed at ${f(j.z)} but ${j.why.join(', ')}.`};
+  const near=[above,below].find(z=>z!==undefined&&Math.abs(z-c)<=0.7*x.atr);
+  const levels=`${above?'Resistance '+f(above):'No resistance nearby'}, ${below?'support '+f(below):'no support nearby'}`;
+  if(near!==undefined)return{...base,stage:'WATCH',text:`WATCH: price is near ${near>c?'resistance':'support'} ${f(near)}
+A 4h close ${near>c?'ABOVE':'BELOW'} it starts a breakout. ${levels}`};
+  return{...base,stage:'WAIT',text:'WAIT. '+levels};
+}
+const plans={};
+let coins=['BTC','ETH','SOL','XRP','BNB'].map(c=>c+'-USDT-SWAP'),audio;
+try{const v=JSON.parse(localStorage.getItem('ctaCoins'));if(v&&v.length===5)coins=v}catch(e){}
+let ruleMark='[not tested]';
+try{const v=localStorage.getItem('ctaBreak');if(v)ruleMark=v}catch(e){}
+function levelLines(){
+  lines.forEach(l=>series.removePriceLine(l));lines.length=0;
+  const p=plans[el('sym').value];if(!p)return;
+  for(const [price,color,title] of [[p.above,'#e0685c','Resistance'],[p.below,'#4fb08a','Support']])
+    if(price)lines.push(series.createPriceLine({price,color,title,lineStyle:2,lineWidth:1}));
+}
+function beep(){
+  try{navigator.vibrate&&navigator.vibrate(400);const o=audio.createOscillator();o.connect(audio.destination);o.frequency.value=880;o.start();o.stop(audio.currentTime+0.4)}catch(e){}
+}
+el('snd').onchange=()=>{if(el('snd').checked){audio||=new AudioContext();audio.resume();beep()}};
+const names=['BTC','ETH','SOL','XRP','BNB'];
+function buildList(ids){
+  el('wl').innerHTML=coins.map((c,k)=>`<div class="row"><select id="w${k}">${[...new Set([c,...ids])].map(i=>`<option${i===c?' selected':''}>${i}</option>`).join('')}</select> <button id="v${k}">Chart</button><div id="r${k}" style="white-space:pre-line">Checking…</div></div>`).join('');
+  coins.forEach((c,k)=>{
+    el('w'+k).onchange=()=>{coins[k]=el('w'+k).value;try{localStorage.setItem('ctaCoins',JSON.stringify(coins))}catch(e){}el('r'+k).textContent='Checking…';watch()};
+    el('v'+k).onclick=()=>{const sym=coins[k];if(![...el('sym').options].some(o=>o.value===sym))el('sym').add(new Option(sym,sym));el('sym').value=sym;start();scrollTo(0,0)};
+  });
+}
+let watching=false;
+async function watch(){
+  if(watching)return;watching=true;
+  for(let k=0;k<5;k++){
+    const sym=coins[k];
+    try{
+      const j=await (await fetch(`https://www.okx.com/api/v5/market/candles?instId=${sym}&bar=4H&limit=300`)).json();
+      const d=j.data.map(x=>({ms:x[0],open:+x[1],high:+x[2],low:+x[3],close:+x[4],vol:+x[5],done:x[8]==='1'})).reverse().filter(x=>x.done);
+      if(d.length<130){el('r'+k).textContent='Not enough history';continue}
+      const p=analyse(d),old=plans[sym];plans[sym]=p;
+      el('r'+k).textContent=p.text+'\n'+ruleMark;
+      if(el('snd').checked&&old&&old.text!==p.text&&['ENTRY','CONFIRM','WATCH'].includes(p.stage))beep();
+    }catch(e){el('r'+k).textContent='Could not load. Retrying…'}
+    await new Promise(r=>setTimeout(r,200));
+  }
+  watching=false;levelLines();
+}
+el('bt').onclick=async()=>{
+  const out=el('btOut'),btn=el('bt'),rows=[];btn.disabled=true;
+  try{
+    for(const n of names){
+      out.textContent=`Testing ${n}… keep the app open.`;
+      const d=await candles(n+'-USDT-SWAP','4H',Date.UTC(2021,0,1)),ex=extras(d);
+      let free=0;
+      for(let i=130;i<d.length-1;i++){
+        const j=judge(d,ex,i);if(!j)continue;
+        const row={t:+d[i].ms,fake:!!j.fake,r:null};rows.push(row);
+        if(j.fake||j.why.length||i<free)continue;
+        const entry=d[i+1].open,risk=j.s*(entry-j.stop);if(risk<=0)continue;
+        const tp=entry+j.s*2*risk;
+        for(let q=i+1;q<d.length;q++){
+          const c=d[q],lost=j.s>0?c.low<=j.stop:c.high>=j.stop,won=j.s>0?c.high>=tp:c.low<=tp;
+          if(lost||won){row.r=(lost?-1:2)-COST*entry/risk;free=q;break}
+        }
+      }
+    }
+    rows.sort((a,b)=>a.t-b.t);
+    const half=Math.floor(rows.length/2);let text='',pass=true;
+    for(const [name,a] of [['Older half',rows.slice(0,half)],['Newer half',rows.slice(half)]]){
+      const t=a.filter(x=>x.r!==null),net=t.reduce((p,x)=>p+x.r,0),pc=(v,all)=>all?Math.round(100*v/all)+'%':'-';
+      if(!(net>0))pass=false;
+      text+=`${name}: ${a.length} breakouts, ${pc(a.filter(x=>x.fake).length,a.length)} failed confirmation
+  ${t.length} entries, ${pc(t.filter(x=>x.r>0).length,t.length)} reached 2R, total ${net.toFixed(1)}R after fees
+`;
+    }
+    ruleMark=pass?'[passed test]':'[FAILED test, practice only]';
+    try{localStorage.setItem('ctaBreak',ruleMark)}catch(e){}
+    out.textContent=text+(pass?'PASSED':'FAILED: do not trade it.');watch();
+  }catch(e){out.textContent='Could not finish: '+e.message+'. Tap again.'}
+  btn.disabled=false;
+};
+buildList(names.map(c=>c+'-USDT-SWAP'));watch();setInterval(watch,60000);
+calc();showJournal();start();loadCoins().then(()=>buildList([...el('sym').options].map(o=>o.value))).then(watch);
 </script></body></html>
